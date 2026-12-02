@@ -259,6 +259,29 @@ class EquationApiService(
         }
     }
 
+    suspend fun updateEquationRaw(
+        id: String,
+        request: UpdateEquationRequest,
+        baseUrl: String = defaultBaseUrl,
+        token: String? = null
+    ): Result<ApiEquationResponse> {
+        return try {
+            val response = client.put("$baseUrl/equations/$id") {
+                contentType(ContentType.Application.Json)
+                token?.let { header(HttpHeaders.Authorization, "Bearer $it") }
+                setBody(request)
+            }
+            if (response.status.isSuccess()) {
+                Result.success(response.body())
+            } else {
+                val errorMsg = extractErrorMessage(response.bodyAsText(), "Erro ao atualizar equação.")
+                Result.failure(Exception(errorMsg))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
+        }
+    }
+
     suspend fun updateEquation(
         id: String,
         request: UpdateEquationRequest,

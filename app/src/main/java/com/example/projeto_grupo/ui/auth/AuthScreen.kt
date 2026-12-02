@@ -356,7 +356,7 @@ fun AuthScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(if (currentApiKey.isNullOrBlank()) "Gerar API Key" else "Rodar API Key")
+                            Text(if (currentApiKey.isNullOrBlank()) "Gerar API Key" else "Nova API Key")
                         }
                     }
 

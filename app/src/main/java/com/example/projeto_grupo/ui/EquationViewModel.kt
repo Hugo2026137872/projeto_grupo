@@ -124,6 +124,10 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
     private val ocrEngine by lazy { MathOcrEngine(application.applicationContext) }
     private var poiJob: Job? = null
     private var cloudWatchJob: Job? = null
+    private var cloudSyncJob: Job? = null
+    private var lastRemoteUpdatedAt: String? = null
+    private var lastRemoteExpression: String? = null
+    private var lastRemoteParams: Map<String, Double> = emptyMap()
 
     private val _uiState = MutableStateFlow(EquationUiState())
     val uiState: StateFlow<EquationUiState> = _uiState.asStateFlow()
@@ -188,6 +192,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
     override fun onCleared() {
         super.onCleared()
         cloudWatchJob?.cancel()
+        cloudSyncJob?.cancel()
         apiService.close()
         ocrEngine.close()
     }
@@ -195,6 +200,11 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
     private fun stopCloudEquationWatcher() {
         cloudWatchJob?.cancel()
         cloudWatchJob = null
+        cloudSyncJob?.cancel()
+        cloudSyncJob = null
+        lastRemoteUpdatedAt = null
+        lastRemoteExpression = null
+        lastRemoteParams = emptyMap()
         _uiState.update {
             it.copy(
                 activeCloudEquationId = null,
@@ -203,13 +213,25 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun startCloudEquationWatcher(equationId: String) {
+    private fun startCloudEquationWatcher(
+        equationId: String,
+        initialUpdatedAt: String?,
+        initialExpression: String,
+        initialParams: Map<String, Double>
+    ) {
         cloudWatchJob?.cancel()
+        lastRemoteUpdatedAt = initialUpdatedAt
+        lastRemoteExpression = initialExpression
+        lastRemoteParams = initialParams
+
         cloudWatchJob = viewModelScope.launch {
             while (isActive) {
                 delay(1_500L)
                 val current = _uiState.value
                 if (current.activeCloudEquationId != equationId) break
+                if ((current.isBottomSheetVisible && current.selectedTab == 1) || cloudSyncJob?.isActive == true) {
+                    continue
+                }
 
                 val res = apiService.getEquationRaw(
                     id = equationId,
@@ -219,16 +241,23 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 res.onSuccess { remote ->
                     val latest = _uiState.value
                     if (latest.activeCloudEquationId != equationId) return@onSuccess
+                    if ((latest.isBottomSheetVisible && latest.selectedTab == 1) || cloudSyncJob?.isActive == true) {
+                        return@onSuccess
+                    }
 
                     val remoteSource = remote.params.ifEmpty {
                         mapOf("a" to remote.a, "b" to remote.b, "c" to remote.c)
                     }
                     val remoteParams = filterParamsForExpression(remote.expression, remoteSource)
-                    val changed = remote.updatedAt != latest.activeCloudUpdatedAt ||
-                        remoteParams != latest.equation.getEffectiveParams() ||
-                        remote.expression != latest.equation.expression
+                    val remoteChanged = remote.updatedAt != lastRemoteUpdatedAt ||
+                        remoteParams != lastRemoteParams ||
+                        remote.expression != lastRemoteExpression
 
-                    if (changed && MathExpressionEvaluator.validate(remote.expression, remoteParams) == null) {
+                    lastRemoteUpdatedAt = remote.updatedAt
+                    lastRemoteExpression = remote.expression
+                    lastRemoteParams = remoteParams
+
+                    if (remoteChanged && MathExpressionEvaluator.validate(remote.expression, remoteParams) == null) {
                         localRepo.saveActiveEquation(remote.expression, remoteParams)
                         _uiState.update { state ->
                             state.copy(
@@ -255,6 +284,72 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                         _uiState.update { it.copy(activeCloudUpdatedAt = remote.updatedAt) }
                     }
                 }
+            }
+        }
+    }
+
+    private fun recordRemoteSyncSuccess(updated: ApiEquationResponse) {
+        val updatedSource = updated.params.ifEmpty {
+            mapOf("a" to updated.a, "b" to updated.b, "c" to updated.c)
+        }
+        val updatedParams = filterParamsForExpression(updated.expression, updatedSource)
+        lastRemoteUpdatedAt = updated.updatedAt
+        lastRemoteExpression = updated.expression
+        lastRemoteParams = updatedParams
+
+        _uiState.update { state ->
+            state.copy(
+                activeCloudUpdatedAt = if (state.activeCloudEquationId == updated.id) {
+                    updated.updatedAt
+                } else {
+                    state.activeCloudUpdatedAt
+                },
+                serverEquations = state.serverEquations.map { existing ->
+                    if (existing.id == updated.id) updated else existing
+                }
+            )
+        }
+    }
+
+    private fun syncActiveCloudEquation(
+        equationId: String,
+        expression: String,
+        params: Map<String, Double>,
+        debounceMs: Long
+    ) {
+        cloudSyncJob?.cancel()
+        cloudSyncJob = viewModelScope.launch {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            val current = _uiState.value
+            if (current.activeCloudEquationId != equationId) return@launch
+
+            val res = if (expression == lastRemoteExpression) {
+                apiService.updateEquationVariables(
+                    id = equationId,
+                    variables = params,
+                    baseUrl = current.baseUrlInput,
+                    token = current.authToken,
+                    apiKey = current.userApiKey
+                )
+            } else {
+                apiService.updateEquationRaw(
+                    id = equationId,
+                    request = UpdateEquationRequest(
+                        expression = expression,
+                        a = params["a"] ?: 1.0,
+                        b = params["b"] ?: 1.0,
+                        c = params["c"] ?: 0.0,
+                        params = params
+                    ),
+                    baseUrl = current.baseUrlInput,
+                    token = current.authToken
+                )
+            }
+
+            res.onSuccess { updated ->
+                recordRemoteSyncSuccess(updated)
             }
         }
     }
@@ -560,7 +655,16 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                             activeCloudUpdatedAt = created.updatedAt
                         )
                     }
-                    startCloudEquationWatcher(created.id)
+                    val createdSource = created.params.ifEmpty {
+                        mapOf("a" to created.a, "b" to created.b, "c" to created.c)
+                    }
+                    val createdParams = filterParamsForExpression(created.expression, createdSource)
+                    startCloudEquationWatcher(
+                        equationId = created.id,
+                        initialUpdatedAt = created.updatedAt,
+                        initialExpression = created.expression,
+                        initialParams = createdParams
+                    )
                     fetchServerEquations()
                     onResult?.invoke(Result.success(cleanName))
                 },
@@ -650,7 +754,12 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 saveFeedbackMessage = null
             )
         }
-        startCloudEquationWatcher(apiEq.id)
+        startCloudEquationWatcher(
+            equationId = apiEq.id,
+            initialUpdatedAt = apiEq.updatedAt,
+            initialExpression = expr,
+            initialParams = effectiveParams
+        )
         recomputePoisAsync(expr, effectiveParams, currentState.xDomain, currentState.yDomain)
         return updatedEquation
     }
@@ -723,8 +832,14 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         val c = parsedParams["c"] ?: 0.0
 
         val currentState = _uiState.value
+        val activeCloudId = currentState.activeCloudEquationId
+        val nextTitle = if (activeCloudId != null && currentState.equation.title.isNotBlank()) {
+            currentState.equation.title
+        } else {
+            "z = f(x, y) = $expr"
+        }
         val localUpdated = currentState.equation.copy(
-            title = "z = f(x, y) = $expr",
+            title = nextTitle,
             expression = expr,
             a = a,
             b = b,
@@ -741,22 +856,68 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         }
         recomputePoisAsync(expr, parsedParams, currentState.xDomain, currentState.yDomain)
 
-        viewModelScope.launch {
-            val request = UpdateEquationRequest(expression = expr, a = a, b = b, c = c)
-            val remoteUpdated = runCatching {
-                apiService.updateEquation("eq_1", request, _uiState.value.baseUrlInput, _uiState.value.authToken)
-            }.getOrNull()
-
-            _uiState.update { state ->
-                val latestPois = state.equation.pointsOfInterest
-                state.copy(
-                    equation = remoteUpdated?.copy(
-                        title = "z = f(x, y) = $expr",
-                        params = parsedParams,
-                        pointsOfInterest = latestPois
-                    ) ?: state.equation,
-                    isLoading = false
+        if (activeCloudId != null) {
+            cloudSyncJob?.cancel()
+            cloudSyncJob = viewModelScope.launch {
+                val res = if (expr == lastRemoteExpression) {
+                    apiService.updateEquationVariables(
+                        id = activeCloudId,
+                        variables = parsedParams,
+                        baseUrl = _uiState.value.baseUrlInput,
+                        token = _uiState.value.authToken,
+                        apiKey = _uiState.value.userApiKey
+                    )
+                } else {
+                    apiService.updateEquationRaw(
+                        id = activeCloudId,
+                        request = UpdateEquationRequest(
+                            expression = expr,
+                            a = a,
+                            b = b,
+                            c = c,
+                            params = parsedParams
+                        ),
+                        baseUrl = _uiState.value.baseUrlInput,
+                        token = _uiState.value.authToken
+                    )
+                }
+                res.onSuccess { updated ->
+                    recordRemoteSyncSuccess(updated)
+                }
+                _uiState.update { it.copy(isLoading = false) }
+            }
+        } else {
+            viewModelScope.launch {
+                val request = UpdateEquationRequest(
+                    expression = expr,
+                    a = a,
+                    b = b,
+                    c = c,
+                    params = parsedParams
                 )
+                val remoteUpdated = runCatching {
+                    apiService.updateEquation("eq_1", request, _uiState.value.baseUrlInput, _uiState.value.authToken)
+                }.getOrNull()
+
+                _uiState.update { state ->
+                    val latestPois = state.equation.pointsOfInterest
+                    val shouldApplyRemote = state.activeCloudEquationId == null &&
+                        remoteUpdated != null &&
+                        state.equation.expression == expr &&
+                        state.equation.getEffectiveParams() == parsedParams
+                    state.copy(
+                        equation = if (shouldApplyRemote) {
+                            remoteUpdated.copy(
+                                title = "z = f(x, y) = $expr",
+                                params = parsedParams,
+                                pointsOfInterest = latestPois
+                            )
+                        } else {
+                            state.equation
+                        },
+                        isLoading = false
+                    )
+                }
             }
         }
     }
@@ -1092,9 +1253,14 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         localRepo.saveActiveEquation(expr, parsedParams)
 
         _uiState.update {
+            val nextTitle = if (it.activeCloudEquationId != null && it.equation.title.isNotBlank()) {
+                it.equation.title
+            } else {
+                "z = f(x, y) = $expr"
+            }
             it.copy(
                 equation = it.equation.copy(
-                    title = "z = f(x, y) = $expr",
+                    title = nextTitle,
                     expression = expr,
                     a = parsedParams["a"] ?: 1.0,
                     b = parsedParams["b"] ?: 1.0,
@@ -1105,5 +1271,13 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             )
         }
         recomputePoisAsync(expr, parsedParams, state.xDomain, state.yDomain)
+        state.activeCloudEquationId?.let { cloudId ->
+            syncActiveCloudEquation(
+                equationId = cloudId,
+                expression = expr,
+                params = parsedParams,
+                debounceMs = 350L
+            )
+        }
     }
 }
