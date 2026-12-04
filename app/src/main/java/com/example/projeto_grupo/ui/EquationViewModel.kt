@@ -88,6 +88,12 @@ data class EquationUiState(
     val showZeros: Boolean = true,
     val showVariableComparison: Boolean = false,
     val previousEquation: EquationModel? = null,
+    val isComparisonBaselineLocked: Boolean = false,
+    val isAnimatingParam: Boolean = false,
+    val animatedParamName: String? = null,
+    val animationStartInput: String = "-5",
+    val animationEndInput: String = "5",
+    val animationStepPerSecInput: String = "1",
     val xDomain: Double = 2.0,
     val yDomain: Double = 2.0,
     val isBottomSheetVisible: Boolean = false,
@@ -127,9 +133,12 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
     private var poiJob: Job? = null
     private var cloudWatchJob: Job? = null
     private var cloudSyncJob: Job? = null
+    private var paramAnimationJob: Job? = null
     private var lastRemoteUpdatedAt: String? = null
     private var lastRemoteExpression: String? = null
     private var lastRemoteParams: Map<String, Double> = emptyMap()
+    private var editSessionBaseline: EquationModel? = null
+    private var lastRemoteChangeMs: Long = 0L
 
     private val _uiState = MutableStateFlow(EquationUiState())
     val uiState: StateFlow<EquationUiState> = _uiState.asStateFlow()
@@ -195,6 +204,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
         cloudWatchJob?.cancel()
         cloudSyncJob?.cancel()
+        paramAnimationJob?.cancel()
         apiService.close()
         ocrEngine.close()
     }
@@ -260,14 +270,21 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                     lastRemoteParams = remoteParams
 
                     if (remoteChanged && MathExpressionEvaluator.validate(remote.expression, remoteParams) == null) {
+                        val nowMs = System.currentTimeMillis()
+                        val isContinuationBurst = (nowMs - lastRemoteChangeMs) < 3_500L
+                        lastRemoteChangeMs = nowMs
                         localRepo.saveActiveEquation(remote.expression, remoteParams)
                         _uiState.update { state ->
+                            val keepBurstBaseline = isContinuationBurst &&
+                                state.previousEquation != null &&
+                                state.previousEquation.expression == remote.expression
                             state.copy(
                                 previousEquation = computeNextPreviousEquation(
                                     current = state.equation,
                                     nextExpression = remote.expression,
                                     nextParams = remoteParams,
-                                    existingPrevious = state.previousEquation
+                                    existingPrevious = state.previousEquation,
+                                    isBaselineLocked = state.isComparisonBaselineLocked || keepBurstBaseline
                                 ),
                                 equation = state.equation.copy(
                                     id = remote.id,
@@ -759,10 +776,14 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             params = effectiveParams
         )
 
+        stopParamAnimation()
+        editSessionBaseline = null
+        lastRemoteChangeMs = 0L
         _uiState.update {
             it.copy(
                 equation = updatedEquation,
                 previousEquation = null,
+                isComparisonBaselineLocked = false,
                 expressionInput = expr,
                 paramsInput = effectiveParams.mapValues { e -> e.value.toString() },
                 aInput = effectiveParams["a"]?.toString() ?: "",
@@ -868,17 +889,22 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         )
 
         _uiState.update {
+            val baselineCandidate = editSessionBaseline?.takeIf { b -> b.expression == expr } ?: it.equation
             it.copy(
                 previousEquation = computeNextPreviousEquation(
-                    current = it.equation,
+                    current = baselineCandidate,
                     nextExpression = expr,
                     nextParams = parsedParams,
-                    existingPrevious = it.previousEquation
+                    existingPrevious = it.previousEquation,
+                    isBaselineLocked = it.isComparisonBaselineLocked
                 ),
                 equation = localUpdated,
                 expressionError = null,
                 isLoading = true
             )
+        }
+        if (editSessionBaseline?.expression != expr) {
+            editSessionBaseline = localUpdated
         }
         recomputePoisAsync(expr, parsedParams, currentState.xDomain, currentState.yDomain)
 
@@ -1067,10 +1093,14 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             params = effectiveParams
         )
 
+        stopParamAnimation()
+        editSessionBaseline = null
+        lastRemoteChangeMs = 0L
         _uiState.update {
             it.copy(
                 equation = updatedEquation,
                 previousEquation = null,
+                isComparisonBaselineLocked = false,
                 expressionInput = expr,
                 paramsInput = effectiveParams.mapValues { e -> e.value.toString() },
                 aInput = effectiveParams["a"]?.toString() ?: "",
@@ -1099,10 +1129,14 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             params = usedParams
         )
 
+        stopParamAnimation()
+        editSessionBaseline = null
+        lastRemoteChangeMs = 0L
         _uiState.update {
             it.copy(
                 equation = updatedEquation,
                 previousEquation = null,
+                isComparisonBaselineLocked = false,
                 expressionInput = saved.expression,
                 paramsInput = usedParams.mapValues { e -> e.value.toString() },
                 aInput = usedParams["a"]?.toString() ?: "",
@@ -1132,9 +1166,13 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             preset.expression,
             mapOf("a" to preset.a, "b" to preset.b, "c" to preset.c)
         )
+        stopParamAnimation()
+        editSessionBaseline = null
+        lastRemoteChangeMs = 0L
         _uiState.update {
             it.copy(
                 previousEquation = null,
+                isComparisonBaselineLocked = false,
                 expressionInput = preset.expression,
                 paramsInput = presetParams.mapValues { e -> e.value.toString() },
                 aInput = presetParams["a"]?.toString() ?: "",
@@ -1152,6 +1190,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setBottomSheetVisible(visible: Boolean) {
+        editSessionBaseline = if (visible) _uiState.value.equation else null
         _uiState.update {
             it.copy(
                 isBottomSheetVisible = visible,
@@ -1177,7 +1216,153 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleVariableComparison(show: Boolean) {
-        _uiState.update { it.copy(showVariableComparison = show) }
+        _uiState.update { state ->
+            state.copy(
+                showVariableComparison = show,
+                isComparisonBaselineLocked = if (!show) false else state.isComparisonBaselineLocked,
+                previousEquation = if (show) (state.previousEquation ?: state.equation) else state.previousEquation
+            )
+        }
+    }
+
+    fun toggleComparisonBaselineLock() {
+        _uiState.update { state ->
+            if (state.isComparisonBaselineLocked) {
+                state.copy(isComparisonBaselineLocked = false)
+            } else {
+                state.copy(
+                    isComparisonBaselineLocked = true,
+                    showVariableComparison = true,
+                    previousEquation = state.equation
+                )
+            }
+        }
+    }
+
+    fun selectAnimatedParam(param: String) {
+        _uiState.update { it.copy(animatedParamName = param) }
+    }
+
+    fun updateAnimationStart(input: String) {
+        _uiState.update { it.copy(animationStartInput = input) }
+    }
+
+    fun updateAnimationEnd(input: String) {
+        _uiState.update { it.copy(animationEndInput = input) }
+    }
+
+    fun updateAnimationStepPerSec(input: String) {
+        _uiState.update { it.copy(animationStepPerSecInput = input) }
+    }
+
+    fun stopParamAnimation() {
+        val wasRunning = paramAnimationJob?.isActive == true || _uiState.value.isAnimatingParam
+        paramAnimationJob?.cancel()
+        paramAnimationJob = null
+        if (wasRunning) {
+            _uiState.update { it.copy(isAnimatingParam = false) }
+            val state = _uiState.value
+            recomputePoisAsync(
+                state.equation.expression,
+                state.equation.getEffectiveParams(),
+                state.xDomain,
+                state.yDomain
+            )
+        }
+    }
+
+    fun toggleParamAnimation() {
+        if (_uiState.value.isAnimatingParam) {
+            stopParamAnimation()
+            return
+        }
+        val state = _uiState.value
+        val expr = state.equation.expression
+        val usedParams = MathExpressionEvaluator.extractParameters(expr)
+        if (usedParams.isEmpty()) return
+
+        val targetParam = state.animatedParamName?.takeIf { it in usedParams } ?: usedParams.first()
+        val startVal = parseParameterNumber(state.animationStartInput) ?: -5.0
+        val endVal = parseParameterNumber(state.animationEndInput) ?: 5.0
+        val initialStep = kotlin.math.abs(parseParameterNumber(state.animationStepPerSecInput) ?: 1.0)
+            .coerceAtLeast(0.01)
+        if (kotlin.math.abs(endVal - startVal) < 1e-6) return
+
+        var currentVal = startVal
+        var direction = if (endVal >= startVal) 1.0 else -1.0
+
+        _uiState.update { cur ->
+            val roundedStart = kotlin.math.round(startVal * 100.0) / 100.0
+            val updatedParams = cur.equation.getEffectiveParams().toMutableMap().apply {
+                put(targetParam, roundedStart)
+            }
+            val valStr = roundedStart.toString()
+            val updatedParamsInput = cur.paramsInput.toMutableMap().apply {
+                put(targetParam, valStr)
+            }
+            cur.copy(
+                isAnimatingParam = true,
+                animatedParamName = targetParam,
+                previousEquation = if (cur.isComparisonBaselineLocked) (cur.previousEquation ?: cur.equation) else cur.equation,
+                equation = cur.equation.copy(
+                    a = updatedParams["a"] ?: cur.equation.a,
+                    b = updatedParams["b"] ?: cur.equation.b,
+                    c = updatedParams["c"] ?: cur.equation.c,
+                    params = updatedParams
+                ),
+                paramsInput = updatedParamsInput,
+                aInput = if (targetParam == "a") valStr else cur.aInput,
+                bInput = if (targetParam == "b") valStr else cur.bInput,
+                cInput = if (targetParam == "c") valStr else cur.cInput
+            )
+        }
+
+        paramAnimationJob?.cancel()
+        paramAnimationJob = viewModelScope.launch {
+            while (isActive) {
+                delay(50L)
+                val latest = _uiState.value
+                val s = parseParameterNumber(latest.animationStartInput) ?: startVal
+                val e = parseParameterNumber(latest.animationEndInput) ?: endVal
+                val step = kotlin.math.abs(parseParameterNumber(latest.animationStepPerSecInput) ?: initialStep)
+                    .coerceAtLeast(0.01)
+                val lo = minOf(s, e)
+                val hi = maxOf(s, e)
+                if (hi - lo < 1e-6) continue
+
+                currentVal += direction * step * 0.05
+                if (currentVal >= hi) {
+                    currentVal = hi
+                    direction = -1.0
+                } else if (currentVal <= lo) {
+                    currentVal = lo
+                    direction = 1.0
+                }
+
+                val nextVal = kotlin.math.round(currentVal * 100.0) / 100.0
+                _uiState.update { cur ->
+                    val updatedParams = cur.equation.getEffectiveParams().toMutableMap().apply {
+                        put(targetParam, nextVal)
+                    }
+                    val valStr = nextVal.toString()
+                    val updatedParamsInput = cur.paramsInput.toMutableMap().apply {
+                        put(targetParam, valStr)
+                    }
+                    cur.copy(
+                        equation = cur.equation.copy(
+                            a = updatedParams["a"] ?: cur.equation.a,
+                            b = updatedParams["b"] ?: cur.equation.b,
+                            c = updatedParams["c"] ?: cur.equation.c,
+                            params = updatedParams
+                        ),
+                        paramsInput = updatedParamsInput,
+                        aInput = if (targetParam == "a") valStr else cur.aInput,
+                        bInput = if (targetParam == "b") valStr else cur.bInput,
+                        cInput = if (targetParam == "c") valStr else cur.cInput
+                    )
+                }
+            }
+        }
     }
 
     fun updateXDomain(domain: Double) {
@@ -1281,13 +1466,12 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         current: EquationModel,
         nextExpression: String,
         nextParams: Map<String, Double>,
-        existingPrevious: EquationModel?
+        existingPrevious: EquationModel?,
+        isBaselineLocked: Boolean
     ): EquationModel? {
-        return if (current.expression == nextExpression) {
-            if (current.getEffectiveParams() != nextParams) current else existingPrevious
-        } else {
-            null
-        }
+        if (current.expression != nextExpression) return null
+        if (isBaselineLocked && existingPrevious != null) return existingPrevious
+        return if (current.getEffectiveParams() != nextParams) current else existingPrevious
     }
 
     private fun applyLiveParameterChange() {
@@ -1304,12 +1488,14 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             } else {
                 "z = f(x, y) = $expr"
             }
+            val baselineCandidate = editSessionBaseline?.takeIf { b -> b.expression == expr } ?: it.equation
             it.copy(
                 previousEquation = computeNextPreviousEquation(
-                    current = it.equation,
+                    current = baselineCandidate,
                     nextExpression = expr,
                     nextParams = parsedParams,
-                    existingPrevious = it.previousEquation
+                    existingPrevious = it.previousEquation,
+                    isBaselineLocked = it.isComparisonBaselineLocked
                 ),
                 equation = it.equation.copy(
                     title = nextTitle,

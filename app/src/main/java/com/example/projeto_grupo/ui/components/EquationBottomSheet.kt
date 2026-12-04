@@ -1,6 +1,11 @@
 package com.example.projeto_grupo.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,12 +16,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,10 +32,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.projeto_grupo.data.local.SavedEquation
@@ -37,6 +48,7 @@ import com.example.projeto_grupo.data.model.PointType
 import com.example.projeto_grupo.ui.components.CalculatorInputField
 import com.example.projeto_grupo.ui.components.ScientificCalculatorKeyboard
 import com.example.projeto_grupo.ui.components.backspaceAtSelection
+import com.example.projeto_grupo.ui.components.generateQrCodeBitmap
 import com.example.projeto_grupo.ui.components.insertTokenAtSelection
 import com.example.projeto_grupo.ui.components.moveSelectionCursor
 
@@ -103,105 +115,235 @@ fun EquationBottomSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DetailsAndPoisTab(
     uiState: EquationUiState
 ) {
+    val context = LocalContext.current
     val pois = uiState.equation.pointsOfInterest
     val usedNames = remember(uiState.equation.expression) {
         MathExpressionEvaluator.extractParameters(uiState.equation.expression)
     }
     val effectiveParams = uiState.equation.getEffectiveParams()
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = "Equação Ativa",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        MathFormulaView(
-            expression = uiState.equation.expression,
-            prefix = "z = f(x, y) = ",
-            fontSize = 16.sp,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        if (usedNames.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                usedNames.forEach { param ->
-                    val displayVal = uiState.paramsInput[param]?.ifBlank { null }
-                        ?: (effectiveParams[param]?.toString() ?: "1.0")
-                    MathFormulaView(
-                        expression = displayVal,
-                        prefix = "$param = ",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 560.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        item {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Equação Ativa",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                MathFormulaView(
+                    expression = uiState.equation.expression,
+                    prefix = "z = f(x, y) = ",
+                    fontSize = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (usedNames.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        usedNames.forEach { param ->
+                            val displayVal = uiState.paramsInput[param]?.ifBlank { null }
+                                ?: (effectiveParams[param]?.toString() ?: "1.0")
+                            MathFormulaView(
+                                expression = displayVal,
+                                prefix = "$param = ",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
 
         uiState.activeCloudEquationId?.let { cloudId ->
-            val username = uiState.currentUser?.username?.takeIf { it.isNotBlank() }
-            val eqName = uiState.equation.title.takeIf { it.isNotBlank() }
-            val basePath = if (username != null && eqName != null) {
-                "${uiState.baseUrlInput}/${Uri.encode(username)}/${Uri.encode(eqName)}"
-            } else {
-                "${uiState.baseUrlInput}/equations/$cloudId"
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text(
-                        text = "Sincronização Nuvem Ativa (${eqName ?: cloudId})",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "API: PATCH $basePath/variables\nBody: {\"api_key\": \"<chave_no_perfil>\", \"variables\": {...}}\nControlo Web: $basePath/control",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            item {
+                val username = uiState.currentUser?.username?.takeIf { it.isNotBlank() }
+                val eqName = uiState.equation.title.takeIf { it.isNotBlank() }
+                val basePath = if (username != null && eqName != null) {
+                    "${uiState.baseUrlInput}/${Uri.encode(username)}/${Uri.encode(eqName)}"
+                } else {
+                    "${uiState.baseUrlInput}/equations/$cloudId"
+                }
+
+                var selectedRemoteVars by remember(cloudId, usedNames) {
+                    mutableStateOf(usedNames.toSet())
+                }
+
+                val controlUrl = remember(basePath, uiState.userApiKey, usedNames, selectedRemoteVars) {
+                    val queryParts = mutableListOf<String>()
+                    val apiKey = uiState.userApiKey?.trim().orEmpty()
+                    if (apiKey.isNotEmpty()) {
+                        queryParts += "api_key=${Uri.encode(apiKey)}"
+                    }
+                    if (usedNames.isNotEmpty()) {
+                        val chosen = usedNames.filter { it in selectedRemoteVars }.joinToString(",")
+                        queryParts += "vars=${Uri.encode(chosen)}"
+                    }
+                    if (queryParts.isEmpty()) {
+                        "$basePath/control"
+                    } else {
+                        "$basePath/control?${queryParts.joinToString("&")}"
+                    }
+                }
+                val qrBitmap = remember(controlUrl) {
+                    generateQrCodeBitmap(controlUrl, 512)
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCode2,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Controlo Remoto (${eqName ?: cloudId})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        if (usedNames.isNotEmpty()) {
+                            Text(
+                                text = "Variáveis permitidas:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                usedNames.forEach { param ->
+                                    val isSelected = param in selectedRemoteVars
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            selectedRemoteVars = if (isSelected) {
+                                                selectedRemoteVars - param
+                                            } else {
+                                                selectedRemoteVars + param
+                                            }
+                                        },
+                                        label = { Text(param) }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (qrBitmap != null) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.White,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Image(
+                                        bitmap = qrBitmap.asImageBitmap(),
+                                        contentDescription = "QR Code de controlo remoto",
+                                        modifier = Modifier
+                                            .size(180.dp)
+                                            .padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = controlUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Controlo Remoto", controlUrl))
+                                    Toast.makeText(context, "Link copiado!", Toast.LENGTH_SHORT).show()
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Copiar")
+                            }
+                        }
+
+                        if (uiState.userApiKey.isNullOrBlank()) {
+                            Text(
+                                text = "Dica: gere a sua API Key no separador Perfil para autenticação automática no link.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-
-        Text(
-            text = "Pontos de Interesse Detetados (X: [-${uiState.xDomain}, ${uiState.xDomain}], Y: [-${uiState.yDomain}, ${uiState.yDomain}])",
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(bottom = 8.dp)
-        )
+        item {
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            Text(
+                text = "Pontos de Interesse Detetados (X: [-${uiState.xDomain}, ${uiState.xDomain}], Y: [-${uiState.yDomain}, ${uiState.yDomain}])",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+        }
 
         if (pois.isEmpty()) {
-            Text(
-                text = "Nenhum ponto detetado no domínio atual.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
+            item {
+                Text(
+                    text = "Nenhum ponto detetado no domínio atual.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(pois, key = { it.id }) { poi ->
-                    PoiItemCard(poi = poi)
-                }
+            items(pois, key = { it.id }) { poi ->
+                PoiItemCard(poi = poi)
             }
         }
     }

@@ -18,13 +18,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.*
@@ -34,13 +40,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -92,6 +101,8 @@ import io.github.sceneview.rememberOnGestureListener
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
@@ -133,12 +144,16 @@ private val DEFAULT_SURFACE_BAND_COLORS = listOf(
 )
 
 private const val COMPARISON_DIFF_THRESHOLD_NORM = 0.015f
-private const val COMPARISON_NEUTRAL_COLOR = "#B0BEC5"
-private const val COMPARISON_CURRENT_DIFF_COLOR = "#00B0FF"
-private const val COMPARISON_PREVIOUS_DIFF_COLOR = "#FF6D00"
+private const val COMPARISON_NEUTRAL_COLOR = "#F5F7FA"
+private const val COMPARISON_CURRENT_DIFF_COLOR = "#69F0AE"
+private const val COMPARISON_PREVIOUS_DIFF_COLOR = "#FF8A80"
 
 private enum class AnnotationKind {
     HEADER, AXIS, TICK_X, TICK_Y, TICK_Z, MAXIMA, MINIMA, ZERO
+}
+
+private enum class ArHudPanel {
+    NONE, DOMAIN, ANIMATE
 }
 
 private data class PendingArPlacement(
@@ -154,6 +169,17 @@ private data class ProjectedAnnotation(
     val screenX: Float,
     val screenY: Float,
     val kind: AnnotationKind
+)
+
+private data class SurfaceRenderInputs(
+    val equation: EquationModel,
+    val previousEquation: EquationModel?,
+    val showVariableComparison: Boolean,
+    val showMaxima: Boolean,
+    val showMinima: Boolean,
+    val showZeros: Boolean,
+    val xDomain: Double,
+    val yDomain: Double
 )
 
 @Composable
@@ -241,6 +267,7 @@ fun ARSceneScreen(
     var equationNodeRef by remember { mutableStateOf<Node?>(null) }
     var activeZHalfRange by remember { mutableDoubleStateOf(2.0) }
     val latestZHalfRange by rememberUpdatedState(activeZHalfRange)
+    var activeHudPanel by remember { mutableStateOf(ArHudPanel.NONE) }
 
     // Live 2D screen projections of 3D equation pins, axes, and formula banner
     var projectedAnnotations by remember { mutableStateOf<List<ProjectedAnnotation>>(emptyList()) }
@@ -344,53 +371,58 @@ fun ARSceneScreen(
         saveTransformOnly()
     }
 
-    // Live-rebuild the fluid 3D surface & POI pins whenever equation, domain, or AR UI toggles change
-    LaunchedEffect(
-        modelPlaced,
-        uiState.equation,
-        uiState.previousEquation,
-        uiState.showVariableComparison,
-        uiState.showMaxima,
-        uiState.showMinima,
-        uiState.showZeros,
-        uiState.xDomain,
-        uiState.yDomain
-    ) {
-        val currentAnchorNode = anchorNodeRef
-        if (modelPlaced && currentAnchorNode != null) {
-            val prevEq = if (uiState.showVariableComparison) uiState.previousEquation else null
-            val (gridData, previousGridData) = withContext(Dispatchers.Default) {
-                computeAlignedSurfaceGrids(
-                    equation = uiState.equation,
-                    previousEquation = prevEq,
-                    xDomain = uiState.xDomain,
-                    yDomain = uiState.yDomain
-                )
-            }
-            activeZHalfRange = gridData.zHalfRange
-
-            equationNodeRef?.let { oldNode ->
-                currentAnchorNode.removeChildNode(oldNode)
-                oldNode.destroy()
-            }
-            val updatedNode = createEquation3DNode(
-                engine = engine,
-                materialLoader = materialLoader,
-                equation = uiState.equation,
-                gridData = gridData,
-                previousGridData = previousGridData,
-                showMaxima = uiState.showMaxima,
-                showMinima = uiState.showMinima,
-                showZeros = uiState.showZeros,
-                xDomain = uiState.xDomain,
-                yDomain = uiState.yDomain
-            ).apply {
-                scale = Scale(smoothScale)
-                quaternion = smoothQuaternion
-            }
-            currentAnchorNode.addChildNode(updatedNode)
-            equationNodeRef = updatedNode
+    // Live-rebuild the fluid 3D surface & POI pins without cancelling in-flight comparison builds
+    LaunchedEffect(modelPlaced) {
+        if (!modelPlaced) return@LaunchedEffect
+        snapshotFlow {
+            SurfaceRenderInputs(
+                equation = latestUiState.equation,
+                previousEquation = latestUiState.previousEquation,
+                showVariableComparison = latestUiState.showVariableComparison,
+                showMaxima = latestUiState.showMaxima,
+                showMinima = latestUiState.showMinima,
+                showZeros = latestUiState.showZeros,
+                xDomain = latestUiState.xDomain,
+                yDomain = latestUiState.yDomain
+            )
         }
+            .distinctUntilChanged()
+            .conflate()
+            .collect { inputs ->
+                val currentAnchorNode = anchorNodeRef ?: return@collect
+                val prevEq = if (inputs.showVariableComparison) inputs.previousEquation else null
+                val (gridData, previousGridData) = withContext(Dispatchers.Default) {
+                    computeAlignedSurfaceGrids(
+                        equation = inputs.equation,
+                        previousEquation = prevEq,
+                        xDomain = inputs.xDomain,
+                        yDomain = inputs.yDomain
+                    )
+                }
+                activeZHalfRange = gridData.zHalfRange
+
+                equationNodeRef?.let { oldNode ->
+                    currentAnchorNode.removeChildNode(oldNode)
+                    oldNode.destroy()
+                }
+                val updatedNode = createEquation3DNode(
+                    engine = engine,
+                    materialLoader = materialLoader,
+                    equation = inputs.equation,
+                    gridData = gridData,
+                    previousGridData = previousGridData,
+                    showMaxima = inputs.showMaxima,
+                    showMinima = inputs.showMinima,
+                    showZeros = inputs.showZeros,
+                    xDomain = inputs.xDomain,
+                    yDomain = inputs.yDomain
+                ).apply {
+                    scale = Scale(smoothScale)
+                    quaternion = smoothQuaternion
+                }
+                currentAnchorNode.addChildNode(updatedNode)
+                equationNodeRef = updatedNode
+            }
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -824,27 +856,40 @@ fun ARSceneScreen(
                                     }
                                 }
                                 val prevEq = uiState.previousEquation
-                                if (uiState.showVariableComparison && prevEq != null && usedParams.isNotEmpty()) {
-                                    val prevParams = prevEq.getEffectiveParams()
-                                    val prevSummary = usedParams.joinToString("   ") { param ->
-                                        "$param = ${prevParams[param] ?: (if (param == "c") 0.0 else 1.0)}"
-                                    }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "Anterior: $prevSummary",
-                                        fontSize = 11.sp,
-                                        color = Color(0xFFFF6D00),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        ComparisonLegendItem(color = Color(0xFFB0BEC5), label = "Igual")
-                                        ComparisonLegendItem(color = Color(0xFF00B0FF), label = "Atual")
-                                        ComparisonLegendItem(color = Color(0xFFFF6D00), label = "Anterior")
+                                if (uiState.showVariableComparison && prevEq != null) {
+                                    val hasChanges = prevEq.expression != uiState.equation.expression ||
+                                        prevEq.getEffectiveParams() != uiState.equation.getEffectiveParams()
+                                    if (hasChanges && usedParams.isNotEmpty()) {
+                                        val prevParams = prevEq.getEffectiveParams()
+                                        val prevSummary = usedParams.joinToString("   ") { param ->
+                                            "$param = ${prevParams[param] ?: (if (param == "c") 0.0 else 1.0)}"
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "Anterior: $prevSummary",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFFFF8A80),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            ComparisonLegendItem(color = Color(0xFFF5F7FA), label = "Igual")
+                                            ComparisonLegendItem(color = Color(0xFF69F0AE), label = "Atual")
+                                            ComparisonLegendItem(color = Color(0xFFFF8A80), label = "Anterior")
+                                        }
+                                    } else {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "Comparação ativa — altere uma variável",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFFB0BEC5),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
@@ -949,26 +994,46 @@ fun ARSceneScreen(
             }
         }
 
-        // Direct AR HUD domain sliders & toggles for Máximos, Mínimos & Zeros
+        // Uncluttered collapsible AR HUD: at most one expanded panel above a single pill bar
         if (modelPlaced && !isTrackingLost) {
+            val usedParams = remember(uiState.equation.expression) {
+                MathExpressionEvaluator.extractParameters(uiState.equation.expression)
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = 16.dp, bottom = 24.dp, end = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ArDomainSlidersCard(
-                    xDomain = uiState.xDomain,
-                    yDomain = uiState.yDomain,
-                    onXDomainChange = viewModel::updateXDomain,
-                    onYDomainChange = viewModel::updateYDomain
-                )
-                ArPoiToggleChip(
-                    label = "Comparar variáveis",
-                    accentColor = Color(0xFF00B0FF),
-                    checked = uiState.showVariableComparison,
-                    onClick = { viewModel.toggleVariableComparison(!uiState.showVariableComparison) }
-                )
+                when (activeHudPanel) {
+                    ArHudPanel.DOMAIN -> {
+                        ArDomainSlidersCard(
+                            xDomain = uiState.xDomain,
+                            yDomain = uiState.yDomain,
+                            onXDomainChange = viewModel::updateXDomain,
+                            onYDomainChange = viewModel::updateYDomain
+                        )
+                    }
+                    ArHudPanel.ANIMATE -> {
+                        if (usedParams.isNotEmpty()) {
+                            ArParamAnimationCard(
+                                usedParams = usedParams,
+                                selectedParam = uiState.animatedParamName?.takeIf { it in usedParams } ?: usedParams.first(),
+                                startInput = uiState.animationStartInput,
+                                endInput = uiState.animationEndInput,
+                                stepPerSecInput = uiState.animationStepPerSecInput,
+                                isAnimating = uiState.isAnimatingParam,
+                                onSelectParam = viewModel::selectAnimatedParam,
+                                onStartChange = viewModel::updateAnimationStart,
+                                onEndChange = viewModel::updateAnimationEnd,
+                                onStepPerSecChange = viewModel::updateAnimationStepPerSec,
+                                onTogglePlay = viewModel::toggleParamAnimation
+                            )
+                        }
+                    }
+                    ArHudPanel.NONE -> Unit
+                }
+
                 ArPoiFilterBar(
                     showMaxima = uiState.showMaxima,
                     showMinima = uiState.showMinima,
@@ -977,6 +1042,51 @@ fun ARSceneScreen(
                     onToggleMinima = { viewModel.toggleMinima(!uiState.showMinima) },
                     onToggleZeros = { viewModel.toggleZeros(!uiState.showZeros) }
                 )
+
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color(0xB314171F),
+                    tonalElevation = 0.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ArPoiToggleChip(
+                            label = "Domínio",
+                            accentColor = Color(0xFF82B1FF),
+                            checked = activeHudPanel == ArHudPanel.DOMAIN,
+                            onClick = {
+                                activeHudPanel = if (activeHudPanel == ArHudPanel.DOMAIN) ArHudPanel.NONE else ArHudPanel.DOMAIN
+                            }
+                        )
+                        ArPoiToggleChip(
+                            label = "Comparar",
+                            accentColor = Color(0xFF00B0FF),
+                            checked = uiState.showVariableComparison,
+                            onClick = { viewModel.toggleVariableComparison(!uiState.showVariableComparison) }
+                        )
+                        if (uiState.showVariableComparison || uiState.isComparisonBaselineLocked) {
+                            ArLockBaselineChip(
+                                locked = uiState.isComparisonBaselineLocked,
+                                onClick = viewModel::toggleComparisonBaselineLock
+                            )
+                        }
+                        if (usedParams.isNotEmpty()) {
+                            ArPoiToggleChip(
+                                label = if (uiState.isAnimatingParam) "A animar" else "Animar",
+                                accentColor = Color(0xFFAB47BC),
+                                checked = activeHudPanel == ArHudPanel.ANIMATE || uiState.isAnimatingParam,
+                                onClick = {
+                                    activeHudPanel = if (activeHudPanel == ArHudPanel.ANIMATE) ArHudPanel.NONE else ArHudPanel.ANIMATE
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1474,6 +1584,173 @@ private fun ArDomainSlidersCard(
                     modifier = Modifier
                         .weight(1f)
                         .height(28.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArLockBaselineChip(
+    locked: Boolean,
+    onClick: () -> Unit
+) {
+    val accent = Color(0xFFFFB74D)
+    val bg = if (locked) Color(0xE614171F) else Color(0x9914171F)
+    val border = if (locked) accent else Color.White.copy(alpha = 0.25f)
+    val textColor = if (locked) accent else Color.White.copy(alpha = 0.75f)
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(bg)
+            .border(1.2.dp, border, RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
+            contentDescription = null,
+            tint = textColor,
+            modifier = Modifier.size(13.dp)
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = if (locked) "Fixa" else "Fixar",
+            color = textColor,
+            fontSize = 11.sp,
+            fontWeight = if (locked) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun ArCompactNumberBox(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0x66000000))
+            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 10.sp
+        )
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            cursorBrush = SolidColor(Color(0xFFAB47BC)),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun ArParamAnimationCard(
+    usedParams: List<String>,
+    selectedParam: String,
+    startInput: String,
+    endInput: String,
+    stepPerSecInput: String,
+    isAnimating: Boolean,
+    onSelectParam: (String) -> Unit,
+    onStartChange: (String) -> Unit,
+    onEndChange: (String) -> Unit,
+    onStepPerSecChange: (String) -> Unit,
+    onTogglePlay: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xCC14171F),
+        tonalElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    usedParams.forEach { param ->
+                        val isSelected = param == selectedParam
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) Color(0xFFAB47BC) else Color(0x40FFFFFF))
+                                .clickable { onSelectParam(param) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = param,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onTogglePlay,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isAnimating) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(if (isAnimating) "Pausa" else "Play", fontSize = 11.sp)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ArCompactNumberBox(
+                    label = "Início",
+                    value = startInput,
+                    onValueChange = onStartChange,
+                    modifier = Modifier.weight(1f)
+                )
+                ArCompactNumberBox(
+                    label = "Fim",
+                    value = endInput,
+                    onValueChange = onEndChange,
+                    modifier = Modifier.weight(1f)
+                )
+                ArCompactNumberBox(
+                    label = "Passo/s",
+                    value = stepPerSecInput,
+                    onValueChange = onStepPerSecChange,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
