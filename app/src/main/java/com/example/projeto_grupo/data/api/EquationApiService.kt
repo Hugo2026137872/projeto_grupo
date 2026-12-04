@@ -359,19 +359,9 @@ class EquationApiService(
     }
 
     private fun calculateLocalFallbackModel(request: UpdateEquationRequest): EquationModel {
-        val roots = calculateRoots(request.a, request.b, request.c)
-        val vertexX = if (request.a != 0.0) -request.b / (2 * request.a) else 0.0
-        val vertexY = request.a * vertexX * vertexX + request.b * vertexX + request.c
-
-        val pois = mutableListOf<PointOfInterest>()
-        if (request.a != 0.0) {
-            val type = if (request.a > 0) PointType.MINIMA else PointType.MAXIMA
-            pois.add(PointOfInterest("vertex", type, vertexX, vertexY, 0.0, "Vertex: (%.2f, %.2f)".format(vertexX, vertexY)))
+        val effectiveParams = request.params.ifEmpty {
+            mapOf("a" to request.a, "b" to request.b, "c" to request.c)
         }
-        roots.forEachIndexed { index, root ->
-            pois.add(PointOfInterest("root_$index", PointType.ZERO, root, 0.0, 0.0, "Zero: x = %.2f".format(root)))
-        }
-
         return EquationModel(
             id = "eq_1",
             title = "z = f(x, y) = ${request.expression}",
@@ -379,8 +369,8 @@ class EquationApiService(
             a = request.a,
             b = request.b,
             c = request.c,
-            params = mapOf("a" to request.a, "b" to request.b, "c" to request.c),
-            pointsOfInterest = pois
+            params = effectiveParams,
+            pointsOfInterest = emptyList()
         )
     }
 

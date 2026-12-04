@@ -471,6 +471,9 @@ fun AuthScreen(
 
                             Button(
                                 onClick = {
+                                    if (serverUrlText.trim().isNotEmpty() && serverUrlText.trim() != uiState.baseUrlInput) {
+                                        viewModel.updateBaseUrl(serverUrlText)
+                                    }
                                     viewModel.loginUser(loginIdentifier, loginPassword)
                                 },
                                 enabled = !uiState.authLoading,
@@ -565,6 +568,9 @@ fun AuthScreen(
 
                             Button(
                                 onClick = {
+                                    if (serverUrlText.trim().isNotEmpty() && serverUrlText.trim() != uiState.baseUrlInput) {
+                                        viewModel.updateBaseUrl(serverUrlText)
+                                    }
                                     viewModel.registerUser(regUsername, regEmail, regPassword)
                                 },
                                 enabled = !uiState.authLoading,

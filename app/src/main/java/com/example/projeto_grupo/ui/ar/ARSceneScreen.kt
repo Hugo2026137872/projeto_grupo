@@ -327,41 +327,15 @@ fun ARSceneScreen(
         }
         targetQuaternion = adjustedQuat
 
-        val prevEq = if (uiState.showVariableComparison) uiState.previousEquation else null
-        val (gridData, previousGridData) = computeAlignedSurfaceGrids(
-            equation = equation,
-            previousEquation = prevEq,
-            xDomain = uiState.xDomain,
-            yDomain = uiState.yDomain
-        )
-        activeZHalfRange = gridData.zHalfRange
-
         val anchorNode = AnchorNode(engine = engine, anchor = anchor).apply {
             isPositionEditable = false
             isRotationEditable = false
             isScaleEditable = false
         }
-        val equationNode = createEquation3DNode(
-            engine = engine,
-            materialLoader = materialLoader,
-            equation = equation,
-            gridData = gridData,
-            previousGridData = previousGridData,
-            showMaxima = uiState.showMaxima,
-            showMinima = uiState.showMinima,
-            showZeros = uiState.showZeros,
-            xDomain = uiState.xDomain,
-            yDomain = uiState.yDomain
-        ).apply {
-            scale = Scale(targetScale)
-            quaternion = adjustedQuat
-        }
-
-        anchorNode.addChildNode(equationNode)
         childNodes += anchorNode
 
         anchorNodeRef = anchorNode
-        equationNodeRef = equationNode
+        equationNodeRef = null
         smoothScale = targetScale
         smoothQuaternion = adjustedQuat
         isTrackingLost = false

@@ -155,8 +155,21 @@ object MathExpressionEvaluator {
     fun validate(expression: String, params: Map<String, Double>): String? {
         if (expression.isBlank()) return "A expressão não pode estar vazia."
         return try {
-            val test = evaluate(expression, 0.5, 0.5, params)
-            if (test.isNaN()) "Expressão matemática inválida." else null
+            val compiled = compile(expression)
+            val normalizedParams = params.mapKeys { it.key.lowercase() }
+            val samples = listOf(
+                -1.5 to -1.5,
+                -0.5 to 0.5,
+                0.0 to 0.0,
+                0.5 to 0.5,
+                1.5 to 1.5,
+                2.0 to 2.0
+            )
+            val hasValidPoint = samples.any { (sx, sy) ->
+                val v = runCatching { compiled.evaluate(sx, sy, normalizedParams) }.getOrDefault(Double.NaN)
+                !v.isNaN()
+            }
+            if (!hasValidPoint) "Expressão matemática inválida." else null
         } catch (e: Exception) {
             e.message ?: "Erro de sintaxe na expressão."
         }
@@ -187,9 +200,16 @@ object MathExpressionEvaluator {
         val compiled = runCatching { compile(expression) }.getOrNull() ?: return emptyList()
         val normalizedParams = params.mapKeys { it.key.lowercase() }
 
-        val yTest1 = runCatching { compiled.evaluate(xDomain * 0.175, -yDomain * 0.4, normalizedParams) }.getOrDefault(0.0)
-        val yTest2 = runCatching { compiled.evaluate(xDomain * 0.175, yDomain * 0.4, normalizedParams) }.getOrDefault(0.0)
-        val variesInY = abs(yTest1 - yTest2) > 1e-6
+        val xSamples = listOf(xDomain * 0.175, -xDomain * 0.31)
+        val ySamples = listOf(0.0, yDomain * 0.37, -yDomain * 0.61)
+        val variesInY = xSamples.any { tx ->
+            val yVals = ySamples.map { ty ->
+                runCatching { compiled.evaluate(tx, ty, normalizedParams) }.getOrDefault(Double.NaN)
+            }
+            val finite = yVals.filter { it.isFinite() }
+            (finite.isNotEmpty() && finite.size < yVals.size) ||
+                (finite.size >= 2 && (finite.max() - finite.min()) > 1e-6)
+        }
 
         val maxima = mutableListOf<PointOfInterest>()
         val minima = mutableListOf<PointOfInterest>()

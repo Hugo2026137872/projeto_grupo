@@ -556,7 +556,8 @@ private fun EditEquationTab(
             ) {
                 uiState.serverEquations.forEach { apiEq ->
                     val canDelete = uiState.isLoggedIn &&
-                            (apiEq.ownerId == uiState.currentUser?.id || apiEq.id != "eq_1")
+                            apiEq.ownerId == uiState.currentUser?.id &&
+                            apiEq.id != "eq_1"
                     CloudEquationCard(
                         apiEq = apiEq,
                         isSelected = uiState.equation.id == apiEq.id &&

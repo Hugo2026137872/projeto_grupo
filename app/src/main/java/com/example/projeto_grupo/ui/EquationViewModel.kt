@@ -415,6 +415,14 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         apiService.setBaseUrl(storedUrl)
         _uiState.update { it.copy(baseUrlInput = storedUrl) }
         checkServerHealth(storedUrl)
+        viewModelScope.launch {
+            val state = _uiState.value
+            if (state.isLoggedIn && !state.authToken.isNullOrBlank()) {
+                verifySessionAndLoadServerData()
+            } else {
+                fetchServerEquations()
+            }
+        }
     }
 
     fun registerUser(username: String, email: String, pass: String) {
@@ -711,6 +719,9 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             val res = apiService.deleteEquation(id = id, baseUrl = _uiState.value.baseUrlInput, token = token)
             res.fold(
                 onSuccess = {
+                    if (_uiState.value.activeCloudEquationId == id) {
+                        stopCloudEquationWatcher()
+                    }
                     _uiState.update { state ->
                         state.copy(
                             isLoading = false,
