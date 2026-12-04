@@ -124,6 +124,19 @@ private const val GRAPH_BASE_ELEVATION = 0.14f
 private const val GRAPH_HALF_SPAN = 0.18f
 private const val GRAPH_VERTICAL_SCALE = 0.075f
 
+private val DEFAULT_SURFACE_BAND_COLORS = listOf(
+    "#00ACC1",
+    "#26C6DA",
+    "#3F51B5",
+    "#7E57C2",
+    "#EC407A"
+)
+
+private const val COMPARISON_DIFF_THRESHOLD_NORM = 0.015f
+private const val COMPARISON_NEUTRAL_COLOR = "#B0BEC5"
+private const val COMPARISON_CURRENT_DIFF_COLOR = "#00B0FF"
+private const val COMPARISON_PREVIOUS_DIFF_COLOR = "#FF6D00"
+
 private enum class AnnotationKind {
     HEADER, AXIS, TICK_X, TICK_Y, TICK_Z, MAXIMA, MINIMA, ZERO
 }
@@ -314,7 +327,13 @@ fun ARSceneScreen(
         }
         targetQuaternion = adjustedQuat
 
-        val gridData = computeSurfaceGridData(equation, uiState.xDomain, uiState.yDomain)
+        val prevEq = if (uiState.showVariableComparison) uiState.previousEquation else null
+        val (gridData, previousGridData) = computeAlignedSurfaceGrids(
+            equation = equation,
+            previousEquation = prevEq,
+            xDomain = uiState.xDomain,
+            yDomain = uiState.yDomain
+        )
         activeZHalfRange = gridData.zHalfRange
 
         val anchorNode = AnchorNode(engine = engine, anchor = anchor).apply {
@@ -327,6 +346,7 @@ fun ARSceneScreen(
             materialLoader = materialLoader,
             equation = equation,
             gridData = gridData,
+            previousGridData = previousGridData,
             showMaxima = uiState.showMaxima,
             showMinima = uiState.showMinima,
             showZeros = uiState.showZeros,
@@ -354,6 +374,8 @@ fun ARSceneScreen(
     LaunchedEffect(
         modelPlaced,
         uiState.equation,
+        uiState.previousEquation,
+        uiState.showVariableComparison,
         uiState.showMaxima,
         uiState.showMinima,
         uiState.showZeros,
@@ -362,8 +384,14 @@ fun ARSceneScreen(
     ) {
         val currentAnchorNode = anchorNodeRef
         if (modelPlaced && currentAnchorNode != null) {
-            val gridData = withContext(Dispatchers.Default) {
-                computeSurfaceGridData(uiState.equation, uiState.xDomain, uiState.yDomain)
+            val prevEq = if (uiState.showVariableComparison) uiState.previousEquation else null
+            val (gridData, previousGridData) = withContext(Dispatchers.Default) {
+                computeAlignedSurfaceGrids(
+                    equation = uiState.equation,
+                    previousEquation = prevEq,
+                    xDomain = uiState.xDomain,
+                    yDomain = uiState.yDomain
+                )
             }
             activeZHalfRange = gridData.zHalfRange
 
@@ -376,6 +404,7 @@ fun ARSceneScreen(
                 materialLoader = materialLoader,
                 equation = uiState.equation,
                 gridData = gridData,
+                previousGridData = previousGridData,
                 showMaxima = uiState.showMaxima,
                 showMinima = uiState.showMinima,
                 showZeros = uiState.showZeros,
@@ -820,6 +849,30 @@ fun ARSceneScreen(
                                         }
                                     }
                                 }
+                                val prevEq = uiState.previousEquation
+                                if (uiState.showVariableComparison && prevEq != null && usedParams.isNotEmpty()) {
+                                    val prevParams = prevEq.getEffectiveParams()
+                                    val prevSummary = usedParams.joinToString("   ") { param ->
+                                        "$param = ${prevParams[param] ?: (if (param == "c") 0.0 else 1.0)}"
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Anterior: $prevSummary",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFFF6D00),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ComparisonLegendItem(color = Color(0xFFB0BEC5), label = "Igual")
+                                        ComparisonLegendItem(color = Color(0xFF00B0FF), label = "Atual")
+                                        ComparisonLegendItem(color = Color(0xFFFF6D00), label = "Anterior")
+                                    }
+                                }
                             }
                         }
                     }
@@ -935,6 +988,12 @@ fun ARSceneScreen(
                     yDomain = uiState.yDomain,
                     onXDomainChange = viewModel::updateXDomain,
                     onYDomainChange = viewModel::updateYDomain
+                )
+                ArPoiToggleChip(
+                    label = "Comparar variáveis",
+                    accentColor = Color(0xFF00B0FF),
+                    checked = uiState.showVariableComparison,
+                    onClick = { viewModel.toggleVariableComparison(!uiState.showVariableComparison) }
                 )
                 ArPoiFilterBar(
                     showMaxima = uiState.showMaxima,
@@ -1533,6 +1592,30 @@ private fun ArPoiToggleChip(
     }
 }
 
+@Composable
+private fun ComparisonLegendItem(
+    color: Color,
+    label: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = color,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
 private fun projectWorldToScreenExact(
     worldPoint: Float3,
     viewMatrix: FloatArray,
@@ -1665,7 +1748,8 @@ private class SurfaceGridData(
 private fun computeSurfaceGridData(
     equation: EquationModel,
     xDomain: Double,
-    yDomain: Double
+    yDomain: Double,
+    forcedZHalfRange: Double? = null
 ): SurfaceGridData {
     val gridSteps = 72
     val cols = gridSteps + 1
@@ -1702,7 +1786,7 @@ private fun computeSurfaceGridData(
         }
     }
 
-    val zHalfRange = if (maxAbsZ <= 2.0) 2.0 else ceil(maxAbsZ).coerceAtMost(50.0)
+    val zHalfRange = forcedZHalfRange ?: if (maxAbsZ <= 2.0) 2.0 else ceil(maxAbsZ).coerceAtMost(50.0)
     val zHalfRangeF = zHalfRange.toFloat()
 
     val mathHeights = Array(cols) { FloatArray(cols) }
@@ -1734,6 +1818,29 @@ private fun computeSurfaceGridData(
         valid = valid,
         zHalfRange = zHalfRange
     )
+}
+
+private fun computeAlignedSurfaceGrids(
+    equation: EquationModel,
+    previousEquation: EquationModel?,
+    xDomain: Double,
+    yDomain: Double
+): Pair<SurfaceGridData, SurfaceGridData?> {
+    val currentGrid = computeSurfaceGridData(equation, xDomain, yDomain)
+    if (previousEquation == null) return Pair(currentGrid, null)
+    val prevGrid = computeSurfaceGridData(previousEquation, xDomain, yDomain)
+    val sharedZHalfRange = max(currentGrid.zHalfRange, prevGrid.zHalfRange)
+    val alignedCurrent = if (currentGrid.zHalfRange != sharedZHalfRange) {
+        computeSurfaceGridData(equation, xDomain, yDomain, forcedZHalfRange = sharedZHalfRange)
+    } else {
+        currentGrid
+    }
+    val alignedPrev = if (prevGrid.zHalfRange != sharedZHalfRange) {
+        computeSurfaceGridData(previousEquation, xDomain, yDomain, forcedZHalfRange = sharedZHalfRange)
+    } else {
+        prevGrid
+    }
+    return Pair(alignedCurrent, alignedPrev)
 }
 
 /**
@@ -1774,7 +1881,10 @@ private class DisposableEquationRootNode(
 private fun buildSmoothEquationSurfaceNode(
     engine: Engine,
     materialLoader: io.github.sceneview.loaders.MaterialLoader,
-    gridData: SurfaceGridData
+    gridData: SurfaceGridData,
+    bandColors: List<String> = DEFAULT_SURFACE_BAND_COLORS,
+    comparisonOtherGrid: SurfaceGridData? = null,
+    isPreviousLayer: Boolean = false
 ): Node? {
     val gridSteps = gridData.gridSteps
     val cols = gridSteps + 1
@@ -1881,7 +1991,15 @@ private fun buildSmoothEquationSurfaceNode(
         .build(engine)
     vertexBuffer.setBufferAt(engine, 0, vertexData)
 
-    val bandIndices = Array(5) { ArrayList<Int>(gridSteps * gridSteps * 4) }
+    val activePalette = if (comparisonOtherGrid != null) {
+        listOf(
+            COMPARISON_NEUTRAL_COLOR,
+            if (isPreviousLayer) COMPARISON_PREVIOUS_DIFF_COLOR else COMPARISON_CURRENT_DIFF_COLOR
+        )
+    } else {
+        bandColors
+    }
+    val bandIndices = Array(activePalette.size) { ArrayList<Int>(gridSteps * gridSteps * 4) }
 
     for (ix in 0 until gridSteps) {
         for (iy in 0 until gridSteps) {
@@ -1889,19 +2007,48 @@ private fun buildSmoothEquationSurfaceNode(
                 continue
             }
 
-            val avgNormZ = (0.25f * (
-                    mathHeights[ix][iy] +
-                            mathHeights[ix + 1][iy] +
-                            mathHeights[ix][iy + 1] +
-                            mathHeights[ix + 1][iy + 1]
-                    )) / zHalfRangeF
+            val bandIdx: Int
+            if (comparisonOtherGrid != null) {
+                val otherValid = comparisonOtherGrid.valid[ix][iy] &&
+                    comparisonOtherGrid.valid[ix + 1][iy] &&
+                    comparisonOtherGrid.valid[ix][iy + 1] &&
+                    comparisonOtherGrid.valid[ix + 1][iy + 1]
 
-            val bandIdx = when {
-                avgNormZ >= 0.325f -> 4
-                avgNormZ >= 0.10f -> 3
-                avgNormZ >= -0.10f -> 2
-                avgNormZ >= -0.325f -> 1
-                else -> 0
+                val isDiverging = if (!otherValid) {
+                    true
+                } else {
+                    val avgDiff = 0.25f * (
+                        abs(mathHeights[ix][iy] - comparisonOtherGrid.mathHeights[ix][iy]) +
+                            abs(mathHeights[ix + 1][iy] - comparisonOtherGrid.mathHeights[ix + 1][iy]) +
+                            abs(mathHeights[ix][iy + 1] - comparisonOtherGrid.mathHeights[ix][iy + 1]) +
+                            abs(mathHeights[ix + 1][iy + 1] - comparisonOtherGrid.mathHeights[ix + 1][iy + 1])
+                        )
+                    (avgDiff / zHalfRangeF) > COMPARISON_DIFF_THRESHOLD_NORM
+                }
+
+                if (isPreviousLayer) {
+                    if (!isDiverging) {
+                        continue
+                    }
+                    bandIdx = 1
+                } else {
+                    bandIdx = if (isDiverging) 1 else 0
+                }
+            } else {
+                val avgNormZ = (0.25f * (
+                        mathHeights[ix][iy] +
+                                mathHeights[ix + 1][iy] +
+                                mathHeights[ix][iy + 1] +
+                                mathHeights[ix + 1][iy + 1]
+                        )) / zHalfRangeF
+
+                bandIdx = when {
+                    avgNormZ >= 0.325f -> 4
+                    avgNormZ >= 0.10f -> 3
+                    avgNormZ >= -0.10f -> 2
+                    avgNormZ >= -0.325f -> 1
+                    else -> 0
+                }
             }
 
             val i00 = ix * cols + iy
@@ -1936,14 +2083,6 @@ private fun buildSmoothEquationSurfaceNode(
         }
     }
 
-    val bandColors = listOf(
-        "#00ACC1",
-        "#26C6DA",
-        "#3F51B5",
-        "#7E57C2",
-        "#EC407A"
-    )
-
     data class BuiltPrimitive(
         val indexBuffer: IndexBuffer,
         val indexCount: Int,
@@ -1951,7 +2090,7 @@ private fun buildSmoothEquationSurfaceNode(
     )
 
     val activePrimitives = mutableListOf<BuiltPrimitive>()
-    for (b in 0..4) {
+    for (b in activePalette.indices) {
         val indices = bandIndices[b]
         if (indices.isEmpty()) continue
 
@@ -1969,7 +2108,7 @@ private fun buildSmoothEquationSurfaceNode(
         activePrimitives += BuiltPrimitive(
             indexBuffer = ib,
             indexCount = indices.size,
-            material = materialLoader.createColorInstance(AndroidColor.parseColor(bandColors[b]))
+            material = materialLoader.createColorInstance(AndroidColor.parseColor(activePalette[b]))
         )
     }
 
@@ -2084,6 +2223,7 @@ private fun createEquation3DNode(
     materialLoader: io.github.sceneview.loaders.MaterialLoader,
     equation: EquationModel,
     gridData: SurfaceGridData,
+    previousGridData: SurfaceGridData? = null,
     showMaxima: Boolean,
     showMinima: Boolean,
     showZeros: Boolean,
@@ -2117,12 +2257,34 @@ private fun createEquation3DNode(
     }
 
     // 1. Fluid, double-sided continuous 3D surface mesh
-    buildSmoothEquationSurfaceNode(
-        engine = engine,
-        materialLoader = materialLoader,
-        gridData = gridData
-    )?.let { smoothSurfaceNode ->
-        rootNode.addChildNode(smoothSurfaceNode)
+    if (previousGridData == null) {
+        buildSmoothEquationSurfaceNode(
+            engine = engine,
+            materialLoader = materialLoader,
+            gridData = gridData
+        )?.let { smoothSurfaceNode ->
+            rootNode.addChildNode(smoothSurfaceNode)
+        }
+    } else {
+        buildSmoothEquationSurfaceNode(
+            engine = engine,
+            materialLoader = materialLoader,
+            gridData = gridData,
+            comparisonOtherGrid = previousGridData,
+            isPreviousLayer = false
+        )?.let { smoothSurfaceNode ->
+            rootNode.addChildNode(smoothSurfaceNode)
+        }
+
+        buildSmoothEquationSurfaceNode(
+            engine = engine,
+            materialLoader = materialLoader,
+            gridData = previousGridData,
+            comparisonOtherGrid = gridData,
+            isPreviousLayer = true
+        )?.let { previousSurfaceNode ->
+            rootNode.addChildNode(previousSurfaceNode)
+        }
     }
 
     // 2. Mathematical X, Y (horizontal plane) and Z (vertical height) coordinate axes

@@ -86,6 +86,8 @@ data class EquationUiState(
     val showMaxima: Boolean = true,
     val showMinima: Boolean = true,
     val showZeros: Boolean = true,
+    val showVariableComparison: Boolean = false,
+    val previousEquation: EquationModel? = null,
     val xDomain: Double = 2.0,
     val yDomain: Double = 2.0,
     val isBottomSheetVisible: Boolean = false,
@@ -261,6 +263,12 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                         localRepo.saveActiveEquation(remote.expression, remoteParams)
                         _uiState.update { state ->
                             state.copy(
+                                previousEquation = computeNextPreviousEquation(
+                                    current = state.equation,
+                                    nextExpression = remote.expression,
+                                    nextParams = remoteParams,
+                                    existingPrevious = state.previousEquation
+                                ),
                                 equation = state.equation.copy(
                                     id = remote.id,
                                     title = remote.title,
@@ -743,6 +751,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 equation = updatedEquation,
+                previousEquation = null,
                 expressionInput = expr,
                 paramsInput = effectiveParams.mapValues { e -> e.value.toString() },
                 aInput = effectiveParams["a"]?.toString() ?: "",
@@ -849,6 +858,12 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
 
         _uiState.update {
             it.copy(
+                previousEquation = computeNextPreviousEquation(
+                    current = it.equation,
+                    nextExpression = expr,
+                    nextParams = parsedParams,
+                    existingPrevious = it.previousEquation
+                ),
                 equation = localUpdated,
                 expressionError = null,
                 isLoading = true
@@ -1044,6 +1059,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 equation = updatedEquation,
+                previousEquation = null,
                 expressionInput = expr,
                 paramsInput = effectiveParams.mapValues { e -> e.value.toString() },
                 aInput = effectiveParams["a"]?.toString() ?: "",
@@ -1075,6 +1091,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 equation = updatedEquation,
+                previousEquation = null,
                 expressionInput = saved.expression,
                 paramsInput = usedParams.mapValues { e -> e.value.toString() },
                 aInput = usedParams["a"]?.toString() ?: "",
@@ -1106,6 +1123,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         )
         _uiState.update {
             it.copy(
+                previousEquation = null,
                 expressionInput = preset.expression,
                 paramsInput = presetParams.mapValues { e -> e.value.toString() },
                 aInput = presetParams["a"]?.toString() ?: "",
@@ -1145,6 +1163,10 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleZeros(show: Boolean) {
         _uiState.update { it.copy(showZeros = show) }
+    }
+
+    fun toggleVariableComparison(show: Boolean) {
+        _uiState.update { it.copy(showVariableComparison = show) }
     }
 
     fun updateXDomain(domain: Double) {
@@ -1244,6 +1266,19 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun computeNextPreviousEquation(
+        current: EquationModel,
+        nextExpression: String,
+        nextParams: Map<String, Double>,
+        existingPrevious: EquationModel?
+    ): EquationModel? {
+        return if (current.expression == nextExpression) {
+            if (current.getEffectiveParams() != nextParams) current else existingPrevious
+        } else {
+            null
+        }
+    }
+
     private fun applyLiveParameterChange() {
         val state = _uiState.value
         val expr = state.expressionInput.trim()
@@ -1259,6 +1294,12 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 "z = f(x, y) = $expr"
             }
             it.copy(
+                previousEquation = computeNextPreviousEquation(
+                    current = it.equation,
+                    nextExpression = expr,
+                    nextParams = parsedParams,
+                    existingPrevious = it.previousEquation
+                ),
                 equation = it.equation.copy(
                     title = nextTitle,
                     expression = expr,
