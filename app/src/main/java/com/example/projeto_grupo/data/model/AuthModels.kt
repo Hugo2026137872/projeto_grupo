@@ -79,3 +79,19 @@ data class UpdateVariablesRequest(
     @SerialName("api_key")
     val apiKey: String? = null
 )
+
+@Serializable
+data class CreateShareTokenRequest(
+    @SerialName("allowed_vars")
+    val allowedVars: List<String>? = null,
+    @SerialName("expires_in_minutes")
+    val expiresInMinutes: Int = 30
+)
+
+@Serializable
+data class ShareTokenResponse(
+    val token: String,
+    val equationId: String,
+    val allowedVars: List<String> = emptyList(),
+    val expiresAt: String
+)

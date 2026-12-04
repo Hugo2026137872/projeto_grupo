@@ -197,6 +197,12 @@ fun ARSceneScreen(
     val modelLoader = rememberModelLoader(engine)
     val materialLoader = rememberMaterialLoader(engine)
     val cameraNode = rememberARCameraNode(engine)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.stopParamAnimation()
+        }
+    }
     val mainLightNode = rememberMainLightNode(engine) {
         intensity = 100_000f
         lightDirection = Direction(0.35f, -0.85f, -0.35f)
@@ -1107,6 +1113,7 @@ fun ARSceneScreen(
             if (modelPlaced) {
                 SmallFloatingActionButton(
                     onClick = {
+                        viewModel.stopParamAnimation()
                         anchorNodeRef?.detachAnchor()
                         childNodes.clear()
                         anchorNodeRef = null

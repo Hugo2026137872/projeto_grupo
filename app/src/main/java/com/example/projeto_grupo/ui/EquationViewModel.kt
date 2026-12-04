@@ -241,7 +241,10 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 delay(1_500L)
                 val current = _uiState.value
                 if (current.activeCloudEquationId != equationId) break
-                if ((current.isBottomSheetVisible && current.selectedTab == 1) || cloudSyncJob?.isActive == true) {
+                if ((current.isBottomSheetVisible && current.selectedTab == 1) ||
+                    current.isAnimatingParam ||
+                    cloudSyncJob?.isActive == true
+                ) {
                     continue
                 }
 
@@ -253,7 +256,10 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 res.onSuccess { remote ->
                     val latest = _uiState.value
                     if (latest.activeCloudEquationId != equationId) return@onSuccess
-                    if ((latest.isBottomSheetVisible && latest.selectedTab == 1) || cloudSyncJob?.isActive == true) {
+                    if ((latest.isBottomSheetVisible && latest.selectedTab == 1) ||
+                        latest.isAnimatingParam ||
+                        cloudSyncJob?.isActive == true
+                    ) {
                         return@onSuccess
                     }
 
@@ -537,6 +543,24 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 }
             )
         }
+    }
+
+    suspend fun generateShareToken(
+        equationId: String,
+        allowedVars: List<String>,
+        expiresInMinutes: Int = 30
+    ): Result<com.example.projeto_grupo.data.model.ShareTokenResponse> {
+        val token = _uiState.value.authToken
+        if (!_uiState.value.isLoggedIn || token.isNullOrBlank()) {
+            return Result.failure(Exception("Inicie sessão para gerar um link temporário."))
+        }
+        return apiService.createShareToken(
+            equationId = equationId,
+            allowedVars = allowedVars,
+            expiresInMinutes = expiresInMinutes,
+            baseUrl = _uiState.value.baseUrlInput,
+            token = token
+        )
     }
 
     fun rotateApiKey() {

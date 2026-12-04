@@ -4,11 +4,13 @@ import com.example.projeto_grupo.data.model.ApiEquationResponse
 import com.example.projeto_grupo.data.model.ApiKeyResponse
 import com.example.projeto_grupo.data.model.AuthResponse
 import com.example.projeto_grupo.data.model.CreateEquationRequest
+import com.example.projeto_grupo.data.model.CreateShareTokenRequest
 import com.example.projeto_grupo.data.model.EquationModel
 import com.example.projeto_grupo.data.model.LoginRequest
 import com.example.projeto_grupo.data.model.PointOfInterest
 import com.example.projeto_grupo.data.model.PointType
 import com.example.projeto_grupo.data.model.RegisterRequest
+import com.example.projeto_grupo.data.model.ShareTokenResponse
 import com.example.projeto_grupo.data.model.UpdateEquationRequest
 import com.example.projeto_grupo.data.model.UpdateVariablesRequest
 import com.example.projeto_grupo.data.model.UserResponse
@@ -186,6 +188,35 @@ class EquationApiService(
                 Result.success(response.body())
             } else {
                 val errorMsg = extractErrorMessage(response.bodyAsText(), "Erro ao gerar nova API key.")
+                Result.failure(Exception(errorMsg))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
+        }
+    }
+
+    suspend fun createShareToken(
+        equationId: String,
+        allowedVars: List<String>,
+        expiresInMinutes: Int = 30,
+        baseUrl: String = defaultBaseUrl,
+        token: String
+    ): Result<ShareTokenResponse> {
+        return try {
+            val response = client.post("$baseUrl/equations/$equationId/share") {
+                contentType(ContentType.Application.Json)
+                header(HttpHeaders.Authorization, "Bearer $token")
+                setBody(
+                    CreateShareTokenRequest(
+                        allowedVars = allowedVars,
+                        expiresInMinutes = expiresInMinutes
+                    )
+                )
+            }
+            if (response.status.isSuccess()) {
+                Result.success(response.body())
+            } else {
+                val errorMsg = extractErrorMessage(response.bodyAsText(), "Erro ao gerar link temporário.")
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {

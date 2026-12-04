@@ -428,7 +428,7 @@ fun HomeScreen(
                                 }
                             }
 
-                            if (uiState.isLoggedIn && (apiEq.ownerId == uiState.currentUser?.id || apiEq.id != "eq_1")) {
+                            if (uiState.isLoggedIn && apiEq.ownerId == uiState.currentUser?.id && apiEq.id != "eq_1") {
                                 IconButton(onClick = { viewModel.deleteServerEquation(apiEq.id) }) {
                                     Icon(
                                         imageVector = Icons.Default.Delete,
