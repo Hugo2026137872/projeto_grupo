@@ -578,7 +578,7 @@ fun ScanEquationScreen(
                                         validationError = err
                                     } else {
                                         activeCalcField = null
-                                        viewModel.applyCustomEquation(expr, parsed)
+                                        viewModel.applyCustomEquation(expr, parsed, autoPlaceOnTap = true)
                                         onPlotInAR()
                                     }
                                 },

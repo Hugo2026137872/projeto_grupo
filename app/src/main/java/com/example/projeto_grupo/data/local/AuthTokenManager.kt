@@ -7,7 +7,12 @@ class AuthTokenManager(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun getBaseUrl(): String {
-        return prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL
+        val saved = prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL
+        if (saved == "http://10.0.2.2:8000" || saved == "http://127.0.0.1:8000") {
+            saveBaseUrl(DEFAULT_BASE_URL)
+            return DEFAULT_BASE_URL
+        }
+        return saved
     }
 
     fun saveBaseUrl(url: String) {
@@ -68,7 +73,7 @@ class AuthTokenManager(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "auth_session_prefs"
-        private const val DEFAULT_BASE_URL = "http://10.0.2.2:8000"
+        private const val DEFAULT_BASE_URL = "https://projetogrupo.duckdns.org"
         private const val KEY_BASE_URL = "api_base_url"
         private const val KEY_TOKEN = "access_token"
         private const val KEY_API_KEY = "user_api_key"

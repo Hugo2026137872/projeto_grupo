@@ -19,10 +19,15 @@ import io.ktor.client.call.*
 import io.ktor.client.engine.cio.*
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.*
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.*
+import io.ktor.client.request.forms.formData
+import io.ktor.client.request.forms.submitFormWithBinaryData
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,8 +35,15 @@ import kotlin.math.sqrt
 
 class UnauthorizedException(message: String) : Exception(message)
 
+@Serializable
+data class OcrApiResponse(
+    val latex: String,
+    val backend: String = "",
+    @SerialName("latency_ms") val latencyMs: Double? = null
+)
+
 class EquationApiService(
-    private var defaultBaseUrl: String = "http://10.0.2.2:8000"
+    private var defaultBaseUrl: String = "https://projetogrupo.duckdns.org"
 ) {
     private val client = HttpClient(CIO) {
         install(HttpTimeout) {
@@ -72,6 +84,47 @@ class EquationApiService(
             response.status.isSuccess()
         } catch (e: Exception) {
             false
+        }
+    }
+
+    suspend fun recognizeEquation(
+        imageBytes: ByteArray,
+        fileName: String = "equation.jpg",
+        baseUrl: String = defaultBaseUrl,
+        token: String? = null
+    ): Result<OcrApiResponse> {
+        return try {
+            val response = client.submitFormWithBinaryData(
+                url = "$baseUrl/ocr/recognize",
+                formData = formData {
+                    append(
+                        key = "file",
+                        value = imageBytes,
+                        headers = Headers.build {
+                            append(HttpHeaders.ContentType, "image/jpeg")
+                            append(HttpHeaders.ContentDisposition, "filename=\"$fileName\"")
+                        }
+                    )
+                }
+            ) {
+                timeout {
+                    connectTimeoutMillis = 10_000
+                    requestTimeoutMillis = 60_000
+                    socketTimeoutMillis = 60_000
+                }
+                token?.let { header(HttpHeaders.Authorization, "Bearer $it") }
+            }
+            if (response.status.isSuccess()) {
+                Result.success(response.body())
+            } else {
+                val errorMsg = extractErrorMessage(
+                    response.bodyAsText(),
+                    "Erro ao reconhecer equação no servidor."
+                )
+                Result.failure(Exception(errorMsg))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor de OCR."))
         }
     }
 

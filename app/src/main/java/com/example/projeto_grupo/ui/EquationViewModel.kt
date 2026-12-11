@@ -27,6 +27,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class EquationPreset(
     val name: String,
@@ -110,7 +114,7 @@ data class EquationUiState(
     val saveFeedbackMessage: String? = null,
 
     // Server & Auth State
-    val baseUrlInput: String = "http://10.0.2.2:8000",
+    val baseUrlInput: String = "https://projetogrupo.duckdns.org",
     val isLoggedIn: Boolean = false,
     val currentUser: UserResponse? = null,
     val authToken: String? = null,
@@ -122,7 +126,8 @@ data class EquationUiState(
     val serverEquations: List<ApiEquationResponse> = emptyList(),
     val isSyncingCloud: Boolean = false,
     val activeCloudEquationId: String? = null,
-    val activeCloudUpdatedAt: String? = null
+    val activeCloudUpdatedAt: String? = null,
+    val pendingAutoPlaceOnTap: Boolean = false
 )
 
 class EquationViewModel(application: Application) : AndroidViewModel(application) {
@@ -388,8 +393,65 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
     suspend fun recognizeHandwrittenEquation(
         bitmap: Bitmap,
         cropRect: RectF? = null
-    ): Result<OcrResult> = runCatching {
-        ocrEngine.recognize(bitmap, cropRect)
+    ): Result<OcrResult> {
+        val jpegBytes = try {
+            withContext(Dispatchers.Default) {
+                encodeCroppedJpeg(bitmap, cropRect, maxDim = 1280, quality = 92)
+            }
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+
+        val targetUrl = _uiState.value.baseUrlInput
+        val token = _uiState.value.authToken
+        return apiService.recognizeEquation(
+            imageBytes = jpegBytes,
+            baseUrl = targetUrl,
+            token = token
+        ).map { resp ->
+            val conversion = LatexToExpressionConverter.convert(resp.latex)
+            OcrResult(rawLatex = resp.latex, conversion = conversion)
+        }
+    }
+
+    private fun encodeCroppedJpeg(
+        bitmap: Bitmap,
+        cropRect: RectF?,
+        maxDim: Int,
+        quality: Int
+    ): ByteArray {
+        val cropped: Bitmap = if (cropRect != null) {
+            val left = (cropRect.left.coerceIn(0f, 1f) * bitmap.width).roundToInt()
+                .coerceIn(0, (bitmap.width - 1).coerceAtLeast(0))
+            val top = (cropRect.top.coerceIn(0f, 1f) * bitmap.height).roundToInt()
+                .coerceIn(0, (bitmap.height - 1).coerceAtLeast(0))
+            val right = (cropRect.right.coerceIn(0f, 1f) * bitmap.width).roundToInt()
+                .coerceIn(left + 1, bitmap.width.coerceAtLeast(1))
+            val bottom = (cropRect.bottom.coerceIn(0f, 1f) * bitmap.height).roundToInt()
+                .coerceIn(top + 1, bitmap.height.coerceAtLeast(1))
+            Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
+        } else {
+            bitmap
+        }
+
+        val longest = max(cropped.width, cropped.height)
+        val scaled: Bitmap = if (longest > maxDim) {
+            val scale = maxDim.toFloat() / longest.toFloat()
+            val w = (cropped.width * scale).roundToInt().coerceAtLeast(1)
+            val h = (cropped.height * scale).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(cropped, w, h, true)
+        } else {
+            cropped
+        }
+
+        return try {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            out.toByteArray()
+        } finally {
+            if (scaled !== cropped && scaled !== bitmap) scaled.recycle()
+            if (cropped !== bitmap) cropped.recycle()
+        }
     }
 
     private fun recomputePoisAsync(
@@ -783,7 +845,14 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun applyApiEquation(apiEq: ApiEquationResponse): EquationModel {
+    fun consumePendingAutoPlace() {
+        _uiState.update { it.copy(pendingAutoPlaceOnTap = false) }
+    }
+
+    fun applyApiEquation(
+        apiEq: ApiEquationResponse,
+        autoPlaceOnTap: Boolean = false
+    ): EquationModel {
         val expr = apiEq.expression
         val sourceParams = apiEq.params.ifEmpty { mapOf("a" to apiEq.a, "b" to apiEq.b, "c" to apiEq.c) }
         val effectiveParams = filterParamsForExpression(expr, sourceParams)
@@ -815,6 +884,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 cInput = effectiveParams["c"]?.toString() ?: "",
                 activeCloudEquationId = apiEq.id,
                 activeCloudUpdatedAt = apiEq.updatedAt,
+                pendingAutoPlaceOnTap = autoPlaceOnTap,
                 expressionError = null,
                 saveFeedbackMessage = null
             )
@@ -1096,7 +1166,8 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
 
     fun applyCustomEquation(
         expression: String,
-        params: Map<String, Double>
+        params: Map<String, Double>,
+        autoPlaceOnTap: Boolean = false
     ): EquationModel {
         stopCloudEquationWatcher()
         val expr = expression.trim()
@@ -1130,6 +1201,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 aInput = effectiveParams["a"]?.toString() ?: "",
                 bInput = effectiveParams["b"]?.toString() ?: "",
                 cInput = effectiveParams["c"]?.toString() ?: "",
+                pendingAutoPlaceOnTap = autoPlaceOnTap,
                 expressionError = null,
                 saveFeedbackMessage = null
             )
@@ -1138,7 +1210,10 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         return updatedEquation
     }
 
-    fun applySavedEquation(saved: SavedEquation): EquationModel {
+    fun applySavedEquation(
+        saved: SavedEquation,
+        autoPlaceOnTap: Boolean = false
+    ): EquationModel {
         stopCloudEquationWatcher()
         val usedParams = saved.getUsedParams()
         localRepo.saveActiveEquation(saved.expression, usedParams)
@@ -1166,6 +1241,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 aInput = usedParams["a"]?.toString() ?: "",
                 bInput = usedParams["b"]?.toString() ?: "",
                 cInput = usedParams["c"]?.toString() ?: "",
+                pendingAutoPlaceOnTap = autoPlaceOnTap,
                 expressionError = null,
                 saveFeedbackMessage = null
             )

@@ -145,7 +145,7 @@ fun AuthScreen(
                         value = serverUrlText,
                         onValueChange = { serverUrlText = it },
                         label = { Text("URL do Servidor") },
-                        placeholder = { Text("http://10.0.2.2:8000") },
+                        placeholder = { Text("https://projetogrupo.duckdns.org") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,

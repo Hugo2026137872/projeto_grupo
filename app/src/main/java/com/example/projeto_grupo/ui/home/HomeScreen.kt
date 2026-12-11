@@ -240,7 +240,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                viewModel.applySavedEquation(saved)
+                                viewModel.applySavedEquation(saved, autoPlaceOnTap = true)
                                 onNavigateToAR()
                             },
                         shape = RoundedCornerShape(12.dp)
@@ -378,7 +378,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                viewModel.applyApiEquation(apiEq)
+                                viewModel.applyApiEquation(apiEq, autoPlaceOnTap = true)
                                 onNavigateToAR()
                             },
                         shape = RoundedCornerShape(12.dp)

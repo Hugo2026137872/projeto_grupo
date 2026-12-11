@@ -347,7 +347,7 @@ fun ARSceneScreen(
     fun attachModelToAnchor(
         anchor: Anchor,
         yawCompensationRad: Float = 0f,
-        equation: EquationModel = uiState.equation
+        equation: EquationModel = latestUiState.equation
     ) {
         anchorNodeRef?.detachAnchor()
         childNodes.clear()
@@ -374,6 +374,7 @@ fun ARSceneScreen(
         isTrackingLost = false
         autoRestoreStopped = true
         modelPlaced = true
+        viewModel.consumePendingAutoPlace()
         saveTransformOnly()
     }
 
@@ -717,11 +718,16 @@ fun ARSceneScreen(
                         if (hitResult != null) {
                             val anchor = runCatching { hitResult.createAnchor() }.getOrNull()
                             if (anchor != null) {
-                                pendingPlacement = PendingArPlacement(
-                                    anchor = anchor,
-                                    hitPose = hitResult.hitPose,
-                                    cameraPose = currentFrame.camera.pose
-                                )
+                                if (latestUiState.pendingAutoPlaceOnTap) {
+                                    savePlacementSignature(hitResult.hitPose, currentFrame.camera.pose)
+                                    attachModelToAnchor(anchor, equation = latestUiState.equation)
+                                } else {
+                                    pendingPlacement = PendingArPlacement(
+                                        anchor = anchor,
+                                        hitPose = hitResult.hitPose,
+                                        cameraPose = currentFrame.camera.pose
+                                    )
+                                }
                             }
                         }
                     }
@@ -1152,6 +1158,8 @@ fun ARSceneScreen(
                 val isSearchingSaved = hasStoredModel && hasStoredLocation && !autoRestoreStopped
                 Column(modifier = Modifier.padding(16.dp)) {
                     val prompt = when {
+                        uiState.pendingAutoPlaceOnTap ->
+                            "Toque na superfície para posicionar: z = ${uiState.equation.expression}"
                         isSearchingSaved ->
                             "A procurar a superfície original... Aponte para o mesmo local ou toque numa grelha."
                         hasStoredModel ->
