@@ -22,8 +22,8 @@ Aplicação Android em **Kotlin + Jetpack Compose** para visualizar, editar, dig
 - **Edição e Controlo Remoto (`Aba 2: Editar`):**
   - Predefinições rápidas, teclado científico personalizado e edição em tempo real.
   - **QR Code e Link Temporário:** Seleção das variáveis permitidas e prazo de validade (`15 min`, `30 min`, `60 min`) para gerar um token temporário restrito no servidor (sem expor a `api_key` pessoal) pronto a ler por QR Code ou copiar.
-- **Digitalização Manuscrita Offline (`Digitalizar`):**
-  - Captura por câmara ou galeria, recorte interativo da equação e inferência local com **ONNX Runtime** (`math_encoder.onnx` / `math_decoder.onnx`), convertendo LaTeX para expressão plotável em RA.
+- **Digitalização Manuscrita em Nuvem (`Digitalizar`):**
+  - Captura por câmara ou galeria, recorte interativo da equação e envio para o serviço **OCR em GPU na nuvem** (`POST /ocr/recognize`) com **router dinâmico em 2 níveis** (4 workers paralelos `Keras DenseNet121 + Transformer` + *fallback* automático para `Qwen2.5-VL-3B + LoRA` em notação universitária), convertendo LaTeX para expressão plotável em RA.
 - **Biblioteca e Perfil (`Biblioteca` e `Perfil`):**
   - Gestão de equações guardadas localmente no dispositivo e sincronizadas na nuvem, com pré-visualização 3D em miniatura (`EquationGraphPreview`).
   - Configuração do URL do servidor FastAPI, início de sessão/registo e gestão da `API Key` pessoal.
@@ -35,7 +35,7 @@ Aplicação Android em **Kotlin + Jetpack Compose** para visualizar, editar, dig
 - **Linguagem & UI:** Kotlin, Jetpack Compose, Material 3
 - **Realidade Aumentada & 3D:** ARCore (`com.google.ar:core`), SceneView (`io.github.sceneview:arsceneview`), Filament
 - **Rede & Serialização:** Ktor Client (CIO), `kotlinx.serialization`
-- **Machine Learning (OCR):** ONNX Runtime Android (`com.microsoft.onnxruntime:onnxruntime-android`)
+- **Machine Learning (OCR):** API Cloud GPU (`Keras DenseNet121 + Transformer` + *fallback* `Qwen2.5-VL-3B + LoRA`)
 - **QR Code:** ZXing Core (`com.google.zxing:core`)
 
 ---
@@ -51,13 +51,13 @@ Aplicação Android em **Kotlin + Jetpack Compose** para visualizar, editar, dig
 ## Como Compilar e Executar
 
 ### 1. Pelo Android Studio
-1. Abra a pasta `C:\Users\hugoa\AndroidStudioProjects\projeto_grupo` no Android Studio.
+1. Abra a pasta `C:\Users\hugoa\StudioProjects\projeto_grupo` no Android Studio.
 2. Ligue o telemóvel por USB com a **Depuração USB** ativada.
 3. Clique em **Run (`Shift+F10`)**.
 
 ### 2. Pela linha de comandos / VS Code
 ```powershell
-cd C:\Users\hugoa\AndroidStudioProjects\projeto_grupo
+cd C:\Users\hugoa\StudioProjects\projeto_grupo
 
 # (Opcional) Redirecionar a porta 8000 do PC para o telemóvel via USB
 # para poder usar http://localhost:8000 na app
@@ -70,7 +70,7 @@ cd C:\Users\hugoa\AndroidStudioProjects\projeto_grupo
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell am start -n com.example.projeto_grupo/.MainActivity
 ```
 
-> Se estiver a usar o **Emulador Android**, o endereço padrão configurado na app (`http://10.0.2.2:8000`) liga diretamente ao servidor local no PC.
+> Por padrão, a app liga-se a `https://projetogrupo.duckdns.org` (HTTPS público via Caddy/DuckDNS). Para desenvolvimento local, pode alterar o URL no separador **Perfil** (ex.: `http://10.0.2.2:8000` no Emulador Android ou `http://localhost:8000` com `adb reverse`).
 
 ---
 
@@ -84,7 +84,7 @@ app/src/main/java/com/example/projeto_grupo/
 │   ├── local/AuthTokenManager.kt        # Sessão JWT, API Key e URL do servidor
 │   ├── model/                           # Modelos de equações e DTOs de autenticação
 │   └── repository/                      # Repositório local de equações
-├── ml/MathOcrEngine.kt                  # Motor ONNX offline para OCR matemático
+├── ml/OcrResult.kt                      # Modelo de resultado OCR (LaTeX + conversão)
 └── ui/
     ├── EquationViewModel.kt             # Estado global, polling nuvem e animações
     ├── MathExpressionEvaluator.kt       # Parser, avaliador e deteção de POIs

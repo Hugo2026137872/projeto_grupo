@@ -34,9 +34,6 @@ android {
     buildFeatures {
         compose = true
     }
-    androidResources {
-        noCompress += listOf("onnx")
-    }
 }
 
 dependencies {
@@ -59,7 +56,6 @@ dependencies {
     implementation("io.ktor:ktor-client-content-negotiation:2.3.12")
     implementation("io.ktor:ktor-serialization-kotlinx-json:2.3.12")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.1")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     implementation("com.google.zxing:core:3.5.3")
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

@@ -16,7 +16,6 @@ import com.example.projeto_grupo.data.model.LoginRequest
 import com.example.projeto_grupo.data.model.RegisterRequest
 import com.example.projeto_grupo.data.model.UpdateEquationRequest
 import com.example.projeto_grupo.data.model.UserResponse
-import com.example.projeto_grupo.ml.MathOcrEngine
 import com.example.projeto_grupo.ml.OcrResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -134,7 +133,6 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
     private val apiService = EquationApiService()
     private val localRepo = LocalEquationRepository(application.applicationContext)
     private val authManager = AuthTokenManager(application.applicationContext)
-    private val ocrEngine by lazy { MathOcrEngine(application.applicationContext) }
     private var poiJob: Job? = null
     private var cloudWatchJob: Job? = null
     private var cloudSyncJob: Job? = null
@@ -211,7 +209,6 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         cloudSyncJob?.cancel()
         paramAnimationJob?.cancel()
         apiService.close()
-        ocrEngine.close()
     }
 
     private fun stopCloudEquationWatcher() {
