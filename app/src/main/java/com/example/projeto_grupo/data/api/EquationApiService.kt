@@ -16,7 +16,7 @@ import com.example.projeto_grupo.data.model.UpdateVariablesRequest
 import com.example.projeto_grupo.data.model.UserResponse
 import io.ktor.client.*
 import io.ktor.client.call.*
-import io.ktor.client.engine.cio.*
+import io.ktor.client.engine.okhttp.*
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.plugins.timeout
@@ -45,7 +45,12 @@ data class OcrApiResponse(
 class EquationApiService(
     private var defaultBaseUrl: String = "https://projetogrupo.duckdns.org"
 ) {
-    private val client = HttpClient(CIO) {
+    private val client = HttpClient(OkHttp) {
+        engine {
+            config {
+                retryOnConnectionFailure(true)
+            }
+        }
         install(HttpTimeout) {
             connectTimeoutMillis = 5_000
             requestTimeoutMillis = 10_000
@@ -109,8 +114,8 @@ class EquationApiService(
             ) {
                 timeout {
                     connectTimeoutMillis = 10_000
-                    requestTimeoutMillis = 60_000
-                    socketTimeoutMillis = 60_000
+                    requestTimeoutMillis = 90_000
+                    socketTimeoutMillis = 90_000
                 }
                 token?.let { header(HttpHeaders.Authorization, "Bearer $it") }
             }
