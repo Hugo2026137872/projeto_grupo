@@ -26,7 +26,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +43,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.awaitCancellation
@@ -125,6 +125,12 @@ fun CalculatorInputField(
     }
 }
 
+private enum class CalcKeyboardMode {
+    MAIN,
+    LETTERS,
+    SYMBOLS
+}
+
 @Composable
 fun ScientificCalculatorKeyboard(
     targetLabel: String,
@@ -136,7 +142,7 @@ fun ScientificCalculatorKeyboard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showSymbolsMode by remember(isNumericOnly) { mutableStateOf(false) }
+    var keyboardMode by remember(isNumericOnly) { mutableStateOf(CalcKeyboardMode.MAIN) }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -150,7 +156,7 @@ fun ScientificCalculatorKeyboard(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Header bar with mode toggle, cursor controls, and hide button
+            // Header bar with cursor controls and hide button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -166,19 +172,6 @@ fun ScientificCalculatorKeyboard(
                     modifier = Modifier.weight(1f)
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!isNumericOnly) {
-                        TextButton(
-                            onClick = { showSymbolsMode = !showSymbolsMode },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text(
-                                text = if (showSymbolsMode) "123" else "∂ / αβ",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
                     IconButton(
                         onClick = { onMoveCursor(-1) },
                         modifier = Modifier.size(36.dp)
@@ -213,199 +206,374 @@ fun ScientificCalculatorKeyboard(
                 }
             }
 
-            if (!isNumericOnly && showSymbolsMode) {
-                CalcRow(
-                    keys = listOf(
-                        CalcKey("\\partial", "∂", isFunction = true),
-                        CalcKey("pdx(", "∂/∂x", isFunction = true),
-                        CalcKey("pdy(", "∂/∂y", isFunction = true),
-                        CalcKey("grad(", "∇", isFunction = true),
-                        CalcKey("\\frac{", "a/b", isFunction = true),
-                        CalcKey("\\sqrt{", "√{}", isFunction = true)
-                    ),
-                    onInsert = onInsert
-                )
-                CalcRow(
-                    keys = listOf(
-                        CalcKey("floor(", "⌊x⌋", isFunction = true),
-                        CalcKey("ceil(", "⌈x⌉", isFunction = true),
-                        CalcKey("!", isOperator = true),
-                        CalcKey("\\cdot", "·", isOperator = true),
-                        CalcKey("{", isOperator = true),
-                        CalcKey("}", isOperator = true)
-                    ),
-                    onInsert = onInsert
-                )
-                CalcRow(
-                    keys = listOf(
-                        CalcKey("\\alpha", "α", isVariable = true),
-                        CalcKey("\\beta", "β", isVariable = true),
-                        CalcKey("\\theta", "θ", isVariable = true),
-                        CalcKey("\\lambda", "λ", isVariable = true),
-                        CalcKey("\\omega", "ω", isVariable = true),
-                        CalcKey("\\phi", "φ", isVariable = true)
-                    ),
-                    onInsert = onInsert
-                )
-                CalcRow(
-                    keys = listOf(
-                        CalcKey("\\Delta", "Δ", isVariable = true),
-                        CalcKey("\\sigma", "σ", isVariable = true),
-                        CalcKey("\\pi", "π", isVariable = true),
-                        CalcKey("_", isOperator = true),
-                        CalcKey("|", isOperator = true),
-                        CalcKey("=", isOperator = true)
-                    ),
-                    onInsert = onInsert
-                )
-            } else if (!isNumericOnly) {
-                // Scientific functions row 1
-                CalcRow(
-                    keys = listOf(
-                        CalcKey("sin(", isFunction = true),
-                        CalcKey("cos(", isFunction = true),
-                        CalcKey("tan(", isFunction = true),
-                        CalcKey("sqrt(", "√(", isFunction = true),
-                        CalcKey("exp(", isFunction = true),
-                        CalcKey("ln(", isFunction = true)
-                    ),
-                    onInsert = onInsert
-                )
-
-                // Scientific functions & variables row 2
-                CalcRow(
-                    keys = listOf(
-                        CalcKey("abs(", "|x|", isFunction = true),
-                        CalcKey("log(", isFunction = true),
-                        CalcKey("x", isVariable = true),
-                        CalcKey("y", isVariable = true),
-                        CalcKey("pi", "π", isVariable = true),
-                        CalcKey("e", isVariable = true)
-                    ),
-                    onInsert = onInsert
-                )
-            }
-
-            if (!showSymbolsMode) {
-                // Numbers + operators rows
-                CalcRow(
-                    keys = listOf(
-                        CalcKey("7"),
-                        CalcKey("8"),
-                        CalcKey("9"),
-                        CalcKey("/", isOperator = true),
-                        CalcKey("(", isOperator = true),
-                        CalcKey(")", isOperator = true)
-                    ),
-                    onInsert = onInsert
-                )
-
-                CalcRow(
-                    keys = if (isNumericOnly) {
-                        listOf(
-                            CalcKey("4"),
-                            CalcKey("5"),
-                            CalcKey("6"),
-                            CalcKey("*", "×", isOperator = true),
-                            CalcKey("pi", "π", isVariable = true),
-                            CalcKey("e", isVariable = true)
-                        )
-                    } else {
-                        listOf(
-                            CalcKey("4"),
-                            CalcKey("5"),
-                            CalcKey("6"),
-                            CalcKey("*", "×", isOperator = true),
-                            CalcKey("^", isOperator = true),
-                            CalcKey("a", isVariable = true)
-                        )
-                    },
-                    onInsert = onInsert
-                )
-
-                CalcRow(
-                    keys = if (isNumericOnly) {
-                        listOf(
-                            CalcKey("1"),
-                            CalcKey("2"),
-                            CalcKey("3"),
-                            CalcKey("-", isOperator = true),
-                            CalcKey("^", isOperator = true),
-                            CalcKey("sqrt(", "√(", isFunction = true)
-                        )
-                    } else {
-                        listOf(
-                            CalcKey("1"),
-                            CalcKey("2"),
-                            CalcKey("3"),
-                            CalcKey("-", isOperator = true),
-                            CalcKey("b", isVariable = true),
-                            CalcKey("c", isVariable = true)
-                        )
-                    },
-                    onInsert = onInsert
-                )
-            }
-
-            // Bottom row with 0, ., +, C, Backspace
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                CalcKeyButton(
-                    label = "0",
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onInsert("0") }
-                )
-                CalcKeyButton(
-                    label = ".",
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onInsert(".") }
-                )
-                CalcKeyButton(
-                    label = "+",
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onInsert("+") }
-                )
-                CalcKeyButton(
-                    label = "^2",
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onInsert("^2") }
-                )
-                CalcKeyButton(
-                    label = "C",
-                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.weight(1f),
-                    onClick = onClear
-                )
-                FilledTonalButton(
-                    onClick = onBackspace,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(0.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                    )
+            if (!isNumericOnly) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Backspace,
-                        contentDescription = "Apagar",
-                        modifier = Modifier.size(20.dp)
+                    val modes = listOf(
+                        CalcKeyboardMode.MAIN to "123",
+                        CalcKeyboardMode.LETTERS to "abc",
+                        CalcKeyboardMode.SYMBOLS to "∂ / αβ"
+                    )
+                    modes.forEach { (mode, label) ->
+                        val selected = keyboardMode == mode
+                        FilledTonalButton(
+                            onClick = { keyboardMode = mode },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                                },
+                                contentColor = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            when {
+                !isNumericOnly && keyboardMode == CalcKeyboardMode.LETTERS -> {
+                    CalcRow(
+                        keys = listOf(
+                            CalcKey("q"),
+                            CalcKey("w"),
+                            CalcKey("e", isVariable = true),
+                            CalcKey("r"),
+                            CalcKey("t"),
+                            CalcKey("y", isVariable = true),
+                            CalcKey("u"),
+                            CalcKey("i"),
+                            CalcKey("o"),
+                            CalcKey("p")
+                        ),
+                        onInsert = onInsert,
+                        horizontalSpacing = 4.dp,
+                        keyHeight = 42.dp
+                    )
+                    CalcRow(
+                        keys = listOf(
+                            CalcKey("a"),
+                            CalcKey("s"),
+                            CalcKey("d"),
+                            CalcKey("f"),
+                            CalcKey("g"),
+                            CalcKey("h"),
+                            CalcKey("j"),
+                            CalcKey("k"),
+                            CalcKey("l")
+                        ),
+                        onInsert = onInsert,
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        horizontalSpacing = 4.dp,
+                        keyHeight = 42.dp
+                    )
+                    CalcRow(
+                        keys = listOf(
+                            CalcKey("(", isOperator = true),
+                            CalcKey("z"),
+                            CalcKey("x", isVariable = true),
+                            CalcKey("c"),
+                            CalcKey("v"),
+                            CalcKey("b"),
+                            CalcKey("n"),
+                            CalcKey("m"),
+                            CalcKey(")", isOperator = true)
+                        ),
+                        onInsert = onInsert,
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        horizontalSpacing = 4.dp,
+                        keyHeight = 42.dp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CalcKeyButton(
+                            label = "×",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onInsert("*") }
+                        )
+                        CalcKeyButton(
+                            label = "+",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onInsert("+") }
+                        )
+                        CalcKeyButton(
+                            label = "-",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onInsert("-") }
+                        )
+                        CalcKeyButton(
+                            label = "^",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onInsert("^") }
+                        )
+                        CalcKeyButton(
+                            label = "C",
+                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                            onClick = onClear
+                        )
+                        FilledTonalButton(
+                            onClick = onBackspace,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Backspace,
+                                contentDescription = "Apagar",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                !isNumericOnly && keyboardMode == CalcKeyboardMode.SYMBOLS -> {
+                    CalcRow(
+                        keys = listOf(
+                            CalcKey("\\partial", "∂", isFunction = true),
+                            CalcKey("pdx(", "∂/∂x", isFunction = true),
+                            CalcKey("pdy(", "∂/∂y", isFunction = true),
+                            CalcKey("grad(", "∇", isFunction = true),
+                            CalcKey("\\frac{", "a/b", isFunction = true),
+                            CalcKey("\\sqrt{", "√{}", isFunction = true)
+                        ),
+                        onInsert = onInsert
+                    )
+                    CalcRow(
+                        keys = listOf(
+                            CalcKey("floor(", "⌊x⌋", isFunction = true),
+                            CalcKey("ceil(", "⌈x⌉", isFunction = true),
+                            CalcKey("!", isOperator = true),
+                            CalcKey("\\cdot", "·", isOperator = true),
+                            CalcKey("{", isOperator = true),
+                            CalcKey("}", isOperator = true)
+                        ),
+                        onInsert = onInsert
+                    )
+                    CalcRow(
+                        keys = listOf(
+                            CalcKey("\\alpha", "α", isVariable = true),
+                            CalcKey("\\beta", "β", isVariable = true),
+                            CalcKey("\\theta", "θ", isVariable = true),
+                            CalcKey("\\lambda", "λ", isVariable = true),
+                            CalcKey("\\omega", "ω", isVariable = true),
+                            CalcKey("\\phi", "φ", isVariable = true)
+                        ),
+                        onInsert = onInsert
+                    )
+                    CalcRow(
+                        keys = listOf(
+                            CalcKey("\\Delta", "Δ", isVariable = true),
+                            CalcKey("\\sigma", "σ", isVariable = true),
+                            CalcKey("\\pi", "π", isVariable = true),
+                            CalcKey("_", isOperator = true),
+                            CalcKey("|", isOperator = true),
+                            CalcKey("=", isOperator = true)
+                        ),
+                        onInsert = onInsert
+                    )
+                    StandardBottomRow(
+                        onInsert = onInsert,
+                        onClear = onClear,
+                        onBackspace = onBackspace
+                    )
+                }
+                else -> {
+                    if (!isNumericOnly) {
+                        // Scientific functions row 1
+                        CalcRow(
+                            keys = listOf(
+                                CalcKey("sin(", isFunction = true),
+                                CalcKey("cos(", isFunction = true),
+                                CalcKey("tan(", isFunction = true),
+                                CalcKey("sqrt(", "√(", isFunction = true),
+                                CalcKey("exp(", isFunction = true),
+                                CalcKey("ln(", isFunction = true)
+                            ),
+                            onInsert = onInsert
+                        )
+
+                        // Scientific functions & variables row 2
+                        CalcRow(
+                            keys = listOf(
+                                CalcKey("abs(", "|x|", isFunction = true),
+                                CalcKey("log(", isFunction = true),
+                                CalcKey("x", isVariable = true),
+                                CalcKey("y", isVariable = true),
+                                CalcKey("pi", "π", isVariable = true),
+                                CalcKey("e", isVariable = true)
+                            ),
+                            onInsert = onInsert
+                        )
+                    }
+
+                    // Numbers + operators rows
+                    CalcRow(
+                        keys = listOf(
+                            CalcKey("7"),
+                            CalcKey("8"),
+                            CalcKey("9"),
+                            CalcKey("/", isOperator = true),
+                            CalcKey("(", isOperator = true),
+                            CalcKey(")", isOperator = true)
+                        ),
+                        onInsert = onInsert
+                    )
+
+                    CalcRow(
+                        keys = if (isNumericOnly) {
+                            listOf(
+                                CalcKey("4"),
+                                CalcKey("5"),
+                                CalcKey("6"),
+                                CalcKey("*", "×", isOperator = true),
+                                CalcKey("pi", "π", isVariable = true),
+                                CalcKey("e", isVariable = true)
+                            )
+                        } else {
+                            listOf(
+                                CalcKey("4"),
+                                CalcKey("5"),
+                                CalcKey("6"),
+                                CalcKey("*", "×", isOperator = true),
+                                CalcKey("^", isOperator = true),
+                                CalcKey("a", isVariable = true)
+                            )
+                        },
+                        onInsert = onInsert
+                    )
+
+                    CalcRow(
+                        keys = if (isNumericOnly) {
+                            listOf(
+                                CalcKey("1"),
+                                CalcKey("2"),
+                                CalcKey("3"),
+                                CalcKey("-", isOperator = true),
+                                CalcKey("^", isOperator = true),
+                                CalcKey("sqrt(", "√(", isFunction = true)
+                            )
+                        } else {
+                            listOf(
+                                CalcKey("1"),
+                                CalcKey("2"),
+                                CalcKey("3"),
+                                CalcKey("-", isOperator = true),
+                                CalcKey("b", isVariable = true),
+                                CalcKey("c", isVariable = true)
+                            )
+                        },
+                        onInsert = onInsert
+                    )
+
+                    StandardBottomRow(
+                        onInsert = onInsert,
+                        onClear = onClear,
+                        onBackspace = onBackspace
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StandardBottomRow(
+    onInsert: (String) -> Unit,
+    onClear: () -> Unit,
+    onBackspace: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CalcKeyButton(
+            label = "0",
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+            onClick = { onInsert("0") }
+        )
+        CalcKeyButton(
+            label = ".",
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+            onClick = { onInsert(".") }
+        )
+        CalcKeyButton(
+            label = "+",
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.weight(1f),
+            onClick = { onInsert("+") }
+        )
+        CalcKeyButton(
+            label = "^2",
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.weight(1f),
+            onClick = { onInsert("^2") }
+        )
+        CalcKeyButton(
+            label = "C",
+            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.weight(1f),
+            onClick = onClear
+        )
+        FilledTonalButton(
+            onClick = onBackspace,
+            modifier = Modifier
+                .weight(1f)
+                .height(44.dp),
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(0.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                contentColor = MaterialTheme.colorScheme.onErrorContainer
+            )
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Backspace,
+                contentDescription = "Apagar",
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
@@ -421,11 +589,14 @@ private data class CalcKey(
 @Composable
 private fun CalcRow(
     keys: List<CalcKey>,
-    onInsert: (String) -> Unit
+    onInsert: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    horizontalSpacing: Dp = 6.dp,
+    keyHeight: Dp = 44.dp
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(horizontalSpacing)
     ) {
         keys.forEach { key ->
             val (bg, fg) = when {
@@ -440,6 +611,7 @@ private fun CalcRow(
                 label = key.label,
                 containerColor = bg,
                 contentColor = fg,
+                keyHeight = keyHeight,
                 modifier = Modifier.weight(1f),
                 onClick = { onInsert(key.token) }
             )
@@ -453,13 +625,14 @@ private fun CalcKeyButton(
     containerColor: Color,
     contentColor: Color,
     modifier: Modifier = Modifier,
+    keyHeight: Dp = 44.dp,
     onClick: () -> Unit
 ) {
     FilledTonalButton(
         onClick = onClick,
-        modifier = modifier.height(44.dp),
+        modifier = modifier.height(keyHeight),
         shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+        contentPadding = PaddingValues(0.dp),
         colors = ButtonDefaults.filledTonalButtonColors(
             containerColor = containerColor,
             contentColor = contentColor
