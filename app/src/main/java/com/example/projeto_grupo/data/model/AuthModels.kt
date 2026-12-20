@@ -95,3 +95,66 @@ data class ShareTokenResponse(
     val allowedVars: List<String> = emptyList(),
     val expiresAt: String
 )
+
+@Serializable
+data class PdeSolveRequest(
+    val latex: String,
+    val params: Map<String, Double> = emptyMap(),
+    val nx: Int = 48,
+    val ny: Int = 48,
+    @SerialName("initial_condition")
+    val initialCondition: String = "sine",
+    @SerialName("boundary_condition")
+    val boundaryCondition: String = "sine_top",
+    @SerialName("x_max")
+    val xMax: Double? = null,
+    @SerialName("y_max")
+    val yMax: Double? = null
+)
+
+@Serializable
+data class PdeSolveResponse(
+    @SerialName("pde_type")
+    val pdeType: String,
+    val title: String,
+    val latex: String,
+    val method: String,
+    @SerialName("x_label")
+    val xLabel: String,
+    @SerialName("y_label")
+    val yLabel: String,
+    @SerialName("z_label")
+    val zLabel: String,
+    @SerialName("x_axis")
+    val xAxis: List<Double>,
+    @SerialName("y_axis")
+    val yAxis: List<Double>,
+    @SerialName("z_grid")
+    val zGrid: List<List<Double>>,
+    val params: Map<String, Double> = emptyMap(),
+    @SerialName("initial_condition")
+    val initialCondition: String = "sine",
+    @SerialName("boundary_condition")
+    val boundaryCondition: String = "sine_top",
+    @SerialName("solve_ms")
+    val solveMs: Double = 0.0
+)
+
+@Serializable
+data class PipelineTelemetryRequest(
+    val source: String = "android",
+    @SerialName("expression_type")
+    val expressionType: String = "explicit",
+    @SerialName("pde_type")
+    val pdeType: String? = null,
+    @SerialName("hmer_ms")
+    val hmerMs: Double? = null,
+    @SerialName("pde_solve_ms")
+    val pdeSolveMs: Double? = null,
+    @SerialName("mesh_render_ms")
+    val meshRenderMs: Double? = null,
+    @SerialName("total_ms")
+    val totalMs: Double? = null,
+    @SerialName("device_model")
+    val deviceModel: String? = null
+)

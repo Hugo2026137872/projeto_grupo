@@ -170,10 +170,21 @@ object LatexToExpressionConverter {
         val secondOrderRegex = Regex(
             """\\frac\s*\{\s*\\partial\s*\^\s*\{?\s*2\s*\}?\s*(.*?)\}\s*\{\s*\\partial\s*([xy])\s*\^\s*\{?\s*2\s*\}?\s*\}"""
         )
-        s = secondOrderRegex.replace(s) { m ->
-            val inner = m.groupValues[1].trim()
-            val fn = if (m.groupValues[2] == "x") "pdx" else "pdy"
-            if (inner.isNotEmpty()) "$fn($fn($inner))" else "$fn($fn"
+        while (true) {
+            val match = secondOrderRegex.find(s) ?: break
+            val inner = match.groupValues[1].trim()
+            val fn = if (match.groupValues[2] == "x") "pdx" else "pdy"
+            if (inner.isNotEmpty()) {
+                s = s.substring(0, match.range.first) + "$fn($fn($inner))" + s.substring(match.range.last + 1)
+            } else {
+                val after = skipSpaces(s, match.range.last + 1)
+                val arg = readGroupOrExprToken(s, after)
+                if (arg != null) {
+                    s = s.substring(0, match.range.first) + "$fn($fn(${arg.first}))" + s.substring(arg.second)
+                } else {
+                    s = s.substring(0, match.range.first) + "$fn($fn(x))" + s.substring(match.range.last + 1)
+                }
+            }
         }
 
         // \frac{\partial expr}{\partial x} or \frac{\partial}{\partial x}

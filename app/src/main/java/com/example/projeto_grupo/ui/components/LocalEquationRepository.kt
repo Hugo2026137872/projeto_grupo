@@ -36,8 +36,13 @@ class LocalEquationRepository(context: Context) {
 
     fun saveActiveEquation(expression: String, params: Map<String, Double>) {
         val usedNames = MathExpressionEvaluator.extractParameters(expression)
+        val pdeDefaults = if (MathExpressionEvaluator.isPdeExpression(expression)) {
+            MathExpressionEvaluator.extractPdeDefaultParams(expression)
+        } else {
+            emptyMap()
+        }
         val filteredParams = usedNames.associateWith { key ->
-            params[key] ?: if (key == "c") 0.0 else 1.0
+            params[key] ?: pdeDefaults[key] ?: if (key == "c") 0.0 else 1.0
         }
         val json = JSONObject().apply {
             put("expression", expression)
@@ -101,8 +106,13 @@ class LocalEquationRepository(context: Context) {
         val current = getSavedEquations().toMutableList()
         val cleanName = name.trim().ifEmpty { "Equação #${current.size + 1}" }
         val usedNames = MathExpressionEvaluator.extractParameters(expression)
+        val pdeDefaults = if (MathExpressionEvaluator.isPdeExpression(expression)) {
+            MathExpressionEvaluator.extractPdeDefaultParams(expression)
+        } else {
+            emptyMap()
+        }
         val filteredParams = usedNames.associateWith { key ->
-            params[key] ?: if (key == "c") 0.0 else 1.0
+            params[key] ?: pdeDefaults[key] ?: if (key == "c") 0.0 else 1.0
         }
 
         val existingIndex = current.indexOfFirst {

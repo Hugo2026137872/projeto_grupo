@@ -5,6 +5,7 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Calculate
@@ -90,10 +91,15 @@ fun PlacementEquationDialog(
         MathExpressionEvaluator.extractParameters(expressionValue.text)
     }
 
-    LaunchedEffect(detectedParams) {
+    LaunchedEffect(detectedParams, expressionValue.text) {
+        val pdeDefaults = if (MathExpressionEvaluator.isPdeExpression(expressionValue.text)) {
+            MathExpressionEvaluator.extractPdeDefaultParams(expressionValue.text)
+        } else {
+            emptyMap()
+        }
         val updated = mutableMapOf<String, TextFieldValue>()
         detectedParams.forEach { param ->
-            val defaultStr = if (param == "c") "0.0" else "1.0"
+            val defaultStr = pdeDefaults[param]?.toString() ?: if (param == "c") "0.0" else "1.0"
             updated[param] = paramValues[param] ?: TextFieldValue(defaultStr, TextRange(defaultStr.length))
         }
         paramValues = updated
@@ -484,6 +490,14 @@ fun PlacementEquationDialog(
                         }
                     }
 
+                    val isPde = expressionValue.text.isNotBlank() &&
+                        MathExpressionEvaluator.isPdeExpression(expressionValue.text)
+                    val supportedPde = if (isPde) {
+                        MathExpressionEvaluator.classifySupportedPde(expressionValue.text)
+                    } else {
+                        null
+                    }
+
                     if (expressionValue.text.isNotBlank()) {
                         Text(
                             text = "Pré-visualização:",
@@ -491,9 +505,29 @@ fun PlacementEquationDialog(
                         )
                         MathFormulaView(
                             expression = expressionValue.text,
-                            prefix = "z = f(x, y) = ",
+                            prefix = if (isPde) "EDP: " else "z = f(x, y) = ",
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+
+                    val bannerError = validationError ?: if (isPde && supportedPde == null) {
+                        MathExpressionEvaluator.UNSUPPORTED_PDE_MESSAGE
+                    } else {
+                        null
+                    }
+                    bannerError?.let { err ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.errorContainer
+                        ) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                     }
 
                     activeCalcField?.let { targetField ->
@@ -553,8 +587,11 @@ fun PlacementEquationDialog(
             val canConfirmSaved = selectedOption != PlacementOption.SAVED_EQUATION ||
                 (selectedSourceTab == 0 && savedEquations.isNotEmpty()) ||
                 (selectedSourceTab == 1 && cloudEquations.isNotEmpty())
+            val isNewUnsupportedPde = (!hasAnySaved || selectedOption == PlacementOption.NEW_EQUATION) &&
+                MathExpressionEvaluator.isPdeExpression(expressionValue.text) &&
+                MathExpressionEvaluator.classifySupportedPde(expressionValue.text) == null
             Button(
-                enabled = canConfirmSaved,
+                enabled = canConfirmSaved && !isNewUnsupportedPde,
                 onClick = {
                     if (hasAnySaved && selectedOption == PlacementOption.SAVED_EQUATION) {
                         if (selectedSourceTab == 1) {
@@ -575,9 +612,16 @@ fun PlacementEquationDialog(
                             }
                         }
                     } else {
+                        val expr = expressionValue.text.trim()
+                        val pdeDefaults = if (MathExpressionEvaluator.isPdeExpression(expr)) {
+                            MathExpressionEvaluator.extractPdeDefaultParams(expr)
+                        } else {
+                            emptyMap()
+                        }
                         val parsed = mutableMapOf<String, Double>()
                         for (param in detectedParams) {
-                            val raw = paramValues[param]?.text ?: if (param == "c") "0.0" else "1.0"
+                            val raw = paramValues[param]?.text
+                                ?: (pdeDefaults[param]?.toString() ?: if (param == "c") "0.0" else "1.0")
                             val value = raw.trim().toDoubleOrNull()
                                 ?: runCatching {
                                     MathExpressionEvaluator.evaluate(raw, 0.0, 0.0, emptyMap())
@@ -589,8 +633,15 @@ fun PlacementEquationDialog(
                             parsed[param] = value
                         }
 
-                        val expr = expressionValue.text.trim()
-                        val err = MathExpressionEvaluator.validate(expr, parsed)
+                        val err = if (MathExpressionEvaluator.isPdeExpression(expr)) {
+                            if (MathExpressionEvaluator.classifySupportedPde(expr) == null) {
+                                MathExpressionEvaluator.UNSUPPORTED_PDE_MESSAGE
+                            } else {
+                                null
+                            }
+                        } else {
+                            MathExpressionEvaluator.validate(expr, parsed)
+                        }
                         if (err != null) {
                             validationError = err
                         } else {

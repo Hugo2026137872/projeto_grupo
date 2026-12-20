@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.example.projeto_grupo.data.model.EquationModel
+import com.example.projeto_grupo.data.model.PdeSolveResponse
 import com.example.projeto_grupo.data.model.PointType
 import com.example.projeto_grupo.ui.EquationViewModel
 import com.example.projeto_grupo.ui.MathExpressionEvaluator
@@ -174,6 +175,8 @@ private data class ProjectedAnnotation(
 private data class SurfaceRenderInputs(
     val equation: EquationModel,
     val previousEquation: EquationModel?,
+    val pdeSolution: PdeSolveResponse?,
+    val previousPdeSolution: PdeSolveResponse?,
     val showVariableComparison: Boolean,
     val showMaxima: Boolean,
     val showMinima: Boolean,
@@ -385,6 +388,8 @@ fun ARSceneScreen(
             SurfaceRenderInputs(
                 equation = latestUiState.equation,
                 previousEquation = latestUiState.previousEquation,
+                pdeSolution = latestUiState.activePdeSolution,
+                previousPdeSolution = latestUiState.previousPdeSolution,
                 showVariableComparison = latestUiState.showVariableComparison,
                 showMaxima = latestUiState.showMaxima,
                 showMinima = latestUiState.showMinima,
@@ -398,12 +403,16 @@ fun ARSceneScreen(
             .collect { inputs ->
                 val currentAnchorNode = anchorNodeRef ?: return@collect
                 val prevEq = if (inputs.showVariableComparison) inputs.previousEquation else null
+                val prevPde = if (inputs.showVariableComparison) inputs.previousPdeSolution else null
+                val tMeshStartNs = System.nanoTime()
                 val (gridData, previousGridData) = withContext(Dispatchers.Default) {
                     computeAlignedSurfaceGrids(
                         equation = inputs.equation,
                         previousEquation = prevEq,
                         xDomain = inputs.xDomain,
-                        yDomain = inputs.yDomain
+                        yDomain = inputs.yDomain,
+                        pdeSolution = inputs.pdeSolution,
+                        previousPdeSolution = prevPde
                     )
                 }
                 activeZHalfRange = gridData.zHalfRange
@@ -429,6 +438,8 @@ fun ARSceneScreen(
                 }
                 currentAnchorNode.addChildNode(updatedNode)
                 equationNodeRef = updatedNode
+                val meshRenderMs = (System.nanoTime() - tMeshStartNs) / 1_000_000.0
+                viewModel.reportPipelineTelemetry(meshRenderMs)
             }
     }
 
@@ -603,40 +614,75 @@ fun ARSceneScreen(
                     }
 
                     // 3D Axis tip labels (math X -> Filament X, math Y -> Filament Z, math Z -> Filament Y)
+                    val activePde = currentUi.activePdeSolution
+                    val xAxisTag = activePde?.xLabel ?: "+X"
+                    val yAxisTag = activePde?.yLabel ?: "+Y"
+                    val zAxisTag = activePde?.zLabel ?: "+Z"
                     projectLocal(Float3(0.23f, GRAPH_BASE_ELEVATION, 0f))?.let { (sx, sy) ->
-                        nextAnnotations += ProjectedAnnotation("axis_x", "+X", null, sx, sy, AnnotationKind.AXIS)
+                        nextAnnotations += ProjectedAnnotation("axis_x", xAxisTag, null, sx, sy, AnnotationKind.AXIS)
                     }
                     projectLocal(Float3(0f, GRAPH_BASE_ELEVATION, 0.23f))?.let { (sx, sy) ->
-                        nextAnnotations += ProjectedAnnotation("axis_y", "+Y", null, sx, sy, AnnotationKind.AXIS)
+                        nextAnnotations += ProjectedAnnotation("axis_y", yAxisTag, null, sx, sy, AnnotationKind.AXIS)
                     }
                     projectLocal(Float3(0f, GRAPH_BASE_ELEVATION + 0.165f, 0f))?.let { (sx, sy) ->
-                        nextAnnotations += ProjectedAnnotation("axis_z", "+Z", null, sx, sy, AnnotationKind.AXIS)
+                        nextAnnotations += ProjectedAnnotation("axis_z", zAxisTag, null, sx, sy, AnnotationKind.AXIS)
                     }
 
                     // Dynamic axis tick numbers for X, Y (controlled by sliders) and Z
-                    axisTickValues(currentUi.xDomain).forEach { value ->
-                        val localX = ((value / currentUi.xDomain) * GRAPH_HALF_SPAN).toFloat()
-                        projectLocal(Float3(localX, GRAPH_BASE_ELEVATION - 0.014f, 0f))?.let { (sx, sy) ->
-                            nextAnnotations += ProjectedAnnotation(
-                                id = "tick_x_$value",
-                                text = formatAxisNumber(value),
-                                screenX = sx,
-                                screenY = sy,
-                                kind = AnnotationKind.TICK_X
-                            )
+                    if (activePde != null && activePde.xAxis.isNotEmpty() && activePde.yAxis.isNotEmpty()) {
+                        val pxMin = activePde.xAxis.first()
+                        val pxMax = activePde.xAxis.last()
+                        val pyMin = activePde.yAxis.first()
+                        val pyMax = activePde.yAxis.last()
+                        listOf(0f, 0.5f, 1f).forEachIndexed { idx, frac ->
+                            val xVal = pxMin + (pxMax - pxMin) * frac
+                            val localX = (-GRAPH_HALF_SPAN + 2f * GRAPH_HALF_SPAN * frac)
+                            projectLocal(Float3(localX, GRAPH_BASE_ELEVATION - 0.014f, 0f))?.let { (sx, sy) ->
+                                nextAnnotations += ProjectedAnnotation(
+                                    id = "tick_x_pde_$idx",
+                                    text = formatAxisNumber(xVal),
+                                    screenX = sx,
+                                    screenY = sy,
+                                    kind = AnnotationKind.TICK_X
+                                )
+                            }
+                            val yVal = pyMin + (pyMax - pyMin) * frac
+                            val localZ = (-GRAPH_HALF_SPAN + 2f * GRAPH_HALF_SPAN * frac)
+                            projectLocal(Float3(0f, GRAPH_BASE_ELEVATION - 0.014f, localZ))?.let { (sx, sy) ->
+                                nextAnnotations += ProjectedAnnotation(
+                                    id = "tick_y_pde_$idx",
+                                    text = formatAxisNumber(yVal),
+                                    screenX = sx,
+                                    screenY = sy,
+                                    kind = AnnotationKind.TICK_Y
+                                )
+                            }
                         }
-                    }
+                    } else {
+                        axisTickValues(currentUi.xDomain).forEach { value ->
+                            val localX = ((value / currentUi.xDomain) * GRAPH_HALF_SPAN).toFloat()
+                            projectLocal(Float3(localX, GRAPH_BASE_ELEVATION - 0.014f, 0f))?.let { (sx, sy) ->
+                                nextAnnotations += ProjectedAnnotation(
+                                    id = "tick_x_$value",
+                                    text = formatAxisNumber(value),
+                                    screenX = sx,
+                                    screenY = sy,
+                                    kind = AnnotationKind.TICK_X
+                                )
+                            }
+                        }
 
-                    axisTickValues(currentUi.yDomain).forEach { value ->
-                        val localZ = ((value / currentUi.yDomain) * GRAPH_HALF_SPAN).toFloat()
-                        projectLocal(Float3(0f, GRAPH_BASE_ELEVATION - 0.014f, localZ))?.let { (sx, sy) ->
-                            nextAnnotations += ProjectedAnnotation(
-                                id = "tick_y_$value",
-                                text = formatAxisNumber(value),
-                                screenX = sx,
-                                screenY = sy,
-                                kind = AnnotationKind.TICK_Y
-                            )
+                        axisTickValues(currentUi.yDomain).forEach { value ->
+                            val localZ = ((value / currentUi.yDomain) * GRAPH_HALF_SPAN).toFloat()
+                            projectLocal(Float3(0f, GRAPH_BASE_ELEVATION - 0.014f, localZ))?.let { (sx, sy) ->
+                                nextAnnotations += ProjectedAnnotation(
+                                    id = "tick_y_$value",
+                                    text = formatAxisNumber(value),
+                                    screenX = sx,
+                                    screenY = sy,
+                                    kind = AnnotationKind.TICK_Y
+                                )
+                            }
                         }
                     }
 
@@ -840,12 +886,13 @@ fun ARSceneScreen(
                             ) {
                                 MathFormulaView(
                                     expression = uiState.equation.expression,
-                                    prefix = "z = f(x, y) = ",
+                                    prefix = if (uiState.activePdeSolution != null || MathExpressionEvaluator.isPdeExpression(uiState.equation.expression)) "EDP: " else "z = f(x, y) = ",
                                     fontSize = 15.sp,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                val usedParams = remember(uiState.equation.expression) {
-                                    MathExpressionEvaluator.extractParameters(uiState.equation.expression)
+                                val usedParams = remember(uiState.equation.expression, uiState.activePdeSolution) {
+                                    uiState.activePdeSolution?.params?.keys?.sorted()
+                                        ?: MathExpressionEvaluator.extractParameters(uiState.equation.expression)
                                 }
                                 val effectiveParams = uiState.equation.getEffectiveParams()
                                 if (usedParams.isNotEmpty()) {
@@ -1008,8 +1055,9 @@ fun ARSceneScreen(
 
         // Uncluttered collapsible AR HUD: at most one expanded panel above a single pill bar
         if (modelPlaced && !isTrackingLost) {
-            val usedParams = remember(uiState.equation.expression) {
-                MathExpressionEvaluator.extractParameters(uiState.equation.expression)
+            val usedParams = remember(uiState.equation.expression, uiState.activePdeSolution) {
+                uiState.activePdeSolution?.params?.keys?.sorted()
+                    ?: MathExpressionEvaluator.extractParameters(uiState.equation.expression)
             }
             Column(
                 modifier = Modifier
@@ -1044,6 +1092,22 @@ fun ARSceneScreen(
                         }
                     }
                     ArHudPanel.NONE -> Unit
+                }
+
+                uiState.pdeError?.let { pdeErr ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(0.92f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
+                        tonalElevation = 2.dp
+                    ) {
+                        Text(
+                            text = pdeErr,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
                 }
 
                 ArPoiFilterBar(
@@ -1321,10 +1385,16 @@ private fun SaveEquationDialog(
     var activeCalcField by remember { mutableStateOf<String?>(null) }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    LaunchedEffect(detectedParams) {
+    LaunchedEffect(detectedParams, expressionValue.text) {
+        val pdeDefaults = if (MathExpressionEvaluator.isPdeExpression(expressionValue.text)) {
+            MathExpressionEvaluator.extractPdeDefaultParams(expressionValue.text)
+        } else {
+            emptyMap()
+        }
         val updated = mutableMapOf<String, TextFieldValue>()
         detectedParams.forEach { param ->
-            val defaultStr = initialParams[param] ?: if (param == "c") "0.0" else "1.0"
+            val defaultStr = initialParams[param]
+                ?: (pdeDefaults[param]?.toString() ?: if (param == "c") "0.0" else "1.0")
             updated[param] = paramValues[param] ?: TextFieldValue(defaultStr, TextRange(defaultStr.length))
         }
         paramValues = updated
@@ -2011,30 +2081,58 @@ private class SurfaceGridData(
     val zHalfRange: Double
 )
 
+private fun sampleBilinearPdeGrid(zGrid: List<List<Double>>, u: Double, v: Double): Double {
+    val ny = zGrid.size
+    if (ny == 0) return Double.NaN
+    val nx = zGrid[0].size
+    if (nx == 0) return Double.NaN
+    val fx = (u.coerceIn(0.0, 1.0)) * (nx - 1)
+    val fy = (v.coerceIn(0.0, 1.0)) * (ny - 1)
+    val x0 = fx.toInt().coerceIn(0, nx - 1)
+    val y0 = fy.toInt().coerceIn(0, ny - 1)
+    val x1 = (x0 + 1).coerceAtMost(nx - 1)
+    val y1 = (y0 + 1).coerceAtMost(ny - 1)
+    val tx = fx - x0
+    val ty = fy - y0
+    val z00 = zGrid[y0].getOrElse(x0) { Double.NaN }
+    val z10 = zGrid[y0].getOrElse(x1) { Double.NaN }
+    val z01 = zGrid[y1].getOrElse(x0) { Double.NaN }
+    val z11 = zGrid[y1].getOrElse(x1) { Double.NaN }
+    val top = z00 * (1.0 - tx) + z10 * tx
+    val bot = z01 * (1.0 - tx) + z11 * tx
+    return top * (1.0 - ty) + bot * ty
+}
+
 private fun computeSurfaceGridData(
     equation: EquationModel,
     xDomain: Double,
     yDomain: Double,
-    forcedZHalfRange: Double? = null
+    forcedZHalfRange: Double? = null,
+    pdeSolution: PdeSolveResponse? = null
 ): SurfaceGridData {
     val gridSteps = 72
     val cols = gridSteps + 1
     val worldStep = (GRAPH_HALF_SPAN * 2f) / gridSteps
 
     val rawHeights = Array(cols) { DoubleArray(cols) { Double.NaN } }
-    val compiled = runCatching { MathExpressionEvaluator.compile(equation.expression) }.getOrNull()
+    val usePdeGrid = pdeSolution != null && pdeSolution.zGrid.isNotEmpty()
+    val compiled = if (usePdeGrid) null else runCatching { MathExpressionEvaluator.compile(equation.expression) }.getOrNull()
     val normalizedParams = equation.getEffectiveParams().mapKeys { it.key.lowercase() }
     var maxAbsZ = 0.0
 
     for (ix in 0..gridSteps) {
         val worldX = -GRAPH_HALF_SPAN + ix * worldStep
         val mathX = (worldX / GRAPH_HALF_SPAN) * xDomain
+        val uNorm = ix.toDouble() / gridSteps.toDouble()
 
         for (iy in 0..gridSteps) {
             val worldZ = -GRAPH_HALF_SPAN + iy * worldStep
             val mathY = (worldZ / GRAPH_HALF_SPAN) * yDomain
+            val vNorm = iy.toDouble() / gridSteps.toDouble()
 
-            val rawMathZ = if (compiled == null) {
+            val rawMathZ = if (usePdeGrid) {
+                sampleBilinearPdeGrid(pdeSolution!!.zGrid, uNorm, vNorm)
+            } else if (compiled == null) {
                 Double.NaN
             } else {
                 runCatching {
@@ -2090,9 +2188,32 @@ private fun computeAlignedSurfaceGrids(
     equation: EquationModel,
     previousEquation: EquationModel?,
     xDomain: Double,
-    yDomain: Double
+    yDomain: Double,
+    pdeSolution: PdeSolveResponse? = null,
+    previousPdeSolution: PdeSolveResponse? = null
 ): Pair<SurfaceGridData, SurfaceGridData?> {
-    val currentGrid = computeSurfaceGridData(equation, xDomain, yDomain)
+    val currentGrid = computeSurfaceGridData(equation, xDomain, yDomain, pdeSolution = pdeSolution)
+    if (pdeSolution != null) {
+        if (previousPdeSolution == null) return Pair(currentGrid, null)
+        val prevGrid = computeSurfaceGridData(
+            previousEquation ?: equation,
+            xDomain,
+            yDomain,
+            pdeSolution = previousPdeSolution
+        )
+        val sharedZHalfRange = max(currentGrid.zHalfRange, prevGrid.zHalfRange)
+        val alignedCurrent = if (currentGrid.zHalfRange != sharedZHalfRange) {
+            computeSurfaceGridData(equation, xDomain, yDomain, forcedZHalfRange = sharedZHalfRange, pdeSolution = pdeSolution)
+        } else {
+            currentGrid
+        }
+        val alignedPrev = if (prevGrid.zHalfRange != sharedZHalfRange) {
+            computeSurfaceGridData(previousEquation ?: equation, xDomain, yDomain, forcedZHalfRange = sharedZHalfRange, pdeSolution = previousPdeSolution)
+        } else {
+            prevGrid
+        }
+        return Pair(alignedCurrent, alignedPrev)
+    }
     if (previousEquation == null) return Pair(currentGrid, null)
     val prevGrid = computeSurfaceGridData(previousEquation, xDomain, yDomain)
     val sharedZHalfRange = max(currentGrid.zHalfRange, prevGrid.zHalfRange)

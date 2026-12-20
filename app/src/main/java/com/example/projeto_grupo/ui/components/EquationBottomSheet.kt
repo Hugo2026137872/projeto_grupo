@@ -128,7 +128,7 @@ private fun DetailsAndPoisTab(
                 Spacer(modifier = Modifier.height(4.dp))
                 MathFormulaView(
                     expression = uiState.equation.expression,
-                    prefix = "z = f(x, y) = ",
+                    prefix = if (uiState.activePdeSolution != null || MathExpressionEvaluator.isPdeExpression(uiState.equation.expression)) "EDP: " else "z = f(x, y) = ",
                     fontSize = 16.sp,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -254,10 +254,16 @@ private fun EditEquationTab(
             uiState.paramsInput.mapValues { (_, v) -> TextFieldValue(v, TextRange(v.length)) }
         )
     }
-    LaunchedEffect(uiState.paramsInput, detectedParams) {
+    LaunchedEffect(uiState.paramsInput, detectedParams, uiState.expressionInput) {
+        val pdeDefaults = if (MathExpressionEvaluator.isPdeExpression(uiState.expressionInput)) {
+            MathExpressionEvaluator.extractPdeDefaultParams(uiState.expressionInput)
+        } else {
+            emptyMap()
+        }
         val synced = mutableMapOf<String, TextFieldValue>()
         detectedParams.forEach { param ->
-            val str = uiState.paramsInput[param] ?: if (param == "c") "0.0" else "1.0"
+            val str = uiState.paramsInput[param]
+                ?: (pdeDefaults[param]?.toString() ?: if (param == "c") "0.0" else "1.0")
             val existing = paramFieldValues[param]
             synced[param] = if (existing != null && existing.text == str) {
                 existing

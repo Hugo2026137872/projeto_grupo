@@ -12,6 +12,9 @@ import com.example.projeto_grupo.data.local.SavedEquation
 import com.example.projeto_grupo.data.model.ApiEquationResponse
 import com.example.projeto_grupo.data.model.CreateEquationRequest
 import com.example.projeto_grupo.data.model.EquationModel
+import com.example.projeto_grupo.data.model.PdeSolveRequest
+import com.example.projeto_grupo.data.model.PdeSolveResponse
+import com.example.projeto_grupo.data.model.PipelineTelemetryRequest
 import com.example.projeto_grupo.data.model.LoginRequest
 import com.example.projeto_grupo.data.model.RegisterRequest
 import com.example.projeto_grupo.data.model.UpdateEquationRequest
@@ -126,7 +129,11 @@ data class EquationUiState(
     val isSyncingCloud: Boolean = false,
     val activeCloudEquationId: String? = null,
     val activeCloudUpdatedAt: String? = null,
-    val pendingAutoPlaceOnTap: Boolean = false
+    val pendingAutoPlaceOnTap: Boolean = false,
+    val activePdeSolution: PdeSolveResponse? = null,
+    val previousPdeSolution: PdeSolveResponse? = null,
+    val isSolvingPde: Boolean = false,
+    val pdeError: String? = null
 )
 
 class EquationViewModel(application: Application) : AndroidViewModel(application) {
@@ -142,6 +149,9 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
     private var lastRemoteParams: Map<String, Double> = emptyMap()
     private var editSessionBaseline: EquationModel? = null
     private var lastRemoteChangeMs: Long = 0L
+    private var lastHmerLatencyMs: Double? = null
+    private var lastPdeSolveMs: Double? = null
+    private var pdeSolveJob: Job? = null
 
     private val _uiState = MutableStateFlow(EquationUiState())
     val uiState: StateFlow<EquationUiState> = _uiState.asStateFlow()
@@ -191,7 +201,15 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 userApiKey = storedApiKey
             )
         }
-        recomputePoisAsync(activeExpr, activeParams, _uiState.value.xDomain, _uiState.value.yDomain)
+        if (isPdeInput(activeExpr)) {
+            solveAndApplyPde(
+                latex = activeExpr,
+                params = activeParams,
+                autoPlaceOnTap = false
+            )
+        } else {
+            recomputePoisAsync(activeExpr, activeParams, _uiState.value.xDomain, _uiState.value.yDomain)
+        }
 
         viewModelScope.launch {
             checkServerHealth()
@@ -277,11 +295,22 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                     lastRemoteExpression = remote.expression
                     lastRemoteParams = remoteParams
 
-                    if (remoteChanged && MathExpressionEvaluator.validate(remote.expression, remoteParams) == null) {
+                    if (remoteChanged && isPdeInput(remote.expression)) {
+                        val nowMs = System.currentTimeMillis()
+                        lastRemoteChangeMs = nowMs
+                        localRepo.saveActiveEquation(remote.expression, remoteParams)
+                        _uiState.update { it.copy(activeCloudUpdatedAt = remote.updatedAt) }
+                        solveAndApplyPde(
+                            latex = remote.expression,
+                            params = remoteParams,
+                            autoPlaceOnTap = false
+                        )
+                    } else if (remoteChanged && MathExpressionEvaluator.validate(remote.expression, remoteParams) == null) {
                         val nowMs = System.currentTimeMillis()
                         val isContinuationBurst = (nowMs - lastRemoteChangeMs) < 3_500L
                         lastRemoteChangeMs = nowMs
                         localRepo.saveActiveEquation(remote.expression, remoteParams)
+                        pdeSolveJob?.cancel()
                         _uiState.update { state ->
                             val keepBurstBaseline = isContinuationBurst &&
                                 state.previousEquation != null &&
@@ -294,6 +323,9 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                                     existingPrevious = state.previousEquation,
                                     isBaselineLocked = state.isComparisonBaselineLocked || keepBurstBaseline
                                 ),
+                                previousPdeSolution = null,
+                                activePdeSolution = null,
+                                pdeError = null,
                                 equation = state.equation.copy(
                                     id = remote.id,
                                     title = remote.title,
@@ -406,8 +438,133 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             baseUrl = targetUrl,
             token = token
         ).map { resp ->
+            lastHmerLatencyMs = resp.latencyMs
             val conversion = LatexToExpressionConverter.convert(resp.latex)
             OcrResult(rawLatex = resp.latex, conversion = conversion)
+        }
+    }
+
+    fun isPdeInput(text: String): Boolean = MathExpressionEvaluator.isPdeExpression(text)
+
+    fun solveAndApplyPde(
+        latex: String,
+        params: Map<String, Double> = emptyMap(),
+        initialCondition: String = "sine",
+        boundaryCondition: String = "sine_top",
+        autoPlaceOnTap: Boolean = true,
+        debounceMs: Long = 0L,
+        onSuccess: (() -> Unit)? = null,
+        onError: ((String) -> Unit)? = null
+    ) {
+        val cleaned = latex.trim()
+        if (cleaned.isEmpty()) {
+            val msg = "Expressão EDP vazia."
+            _uiState.update { it.copy(pdeError = msg, isSolvingPde = false) }
+            onError?.invoke(msg)
+            return
+        }
+        pdeSolveJob?.cancel()
+        _uiState.update { it.copy(isSolvingPde = true, pdeError = null, expressionError = null) }
+        pdeSolveJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val state = _uiState.value
+            val res = apiService.solvePde(
+                request = PdeSolveRequest(
+                    latex = cleaned,
+                    params = params,
+                    nx = 48,
+                    ny = 48,
+                    initialCondition = initialCondition,
+                    boundaryCondition = boundaryCondition,
+                    xMax = state.xDomain,
+                    yMax = state.yDomain
+                ),
+                baseUrl = state.baseUrlInput,
+                token = state.authToken
+            )
+            res.fold(
+                onSuccess = { pde ->
+                    lastPdeSolveMs = pde.solveMs
+                    val effectiveParams = pde.params
+                    localRepo.saveActiveEquation(cleaned, effectiveParams)
+                    val eq = state.equation.copy(
+                        title = pde.title,
+                        expression = cleaned,
+                        a = effectiveParams["a"] ?: 1.0,
+                        b = effectiveParams["b"] ?: 1.0,
+                        c = effectiveParams["c"] ?: 0.0,
+                        params = effectiveParams,
+                        pointsOfInterest = emptyList()
+                    )
+                    _uiState.update {
+                        val sameLatex = it.activePdeSolution?.latex == cleaned
+                        val nextPrevPde = when {
+                            !sameLatex -> null
+                            it.isComparisonBaselineLocked && it.previousPdeSolution != null -> it.previousPdeSolution
+                            it.activePdeSolution != null && it.activePdeSolution.params != effectiveParams -> it.activePdeSolution
+                            else -> it.previousPdeSolution
+                        }
+                        val nextPrevEq = when {
+                            !sameLatex -> null
+                            it.isComparisonBaselineLocked && it.previousEquation != null -> it.previousEquation
+                            it.activePdeSolution != null && it.equation.getEffectiveParams() != effectiveParams -> it.equation
+                            else -> it.previousEquation
+                        }
+                        it.copy(
+                            equation = eq,
+                            previousEquation = nextPrevEq,
+                            previousPdeSolution = nextPrevPde,
+                            expressionInput = cleaned,
+                            paramsInput = effectiveParams.mapValues { e -> e.value.toString() },
+                            aInput = effectiveParams["a"]?.toString() ?: "",
+                            bInput = effectiveParams["b"]?.toString() ?: "",
+                            cInput = effectiveParams["c"]?.toString() ?: "",
+                            activePdeSolution = pde,
+                            isSolvingPde = false,
+                            pdeError = null,
+                            expressionError = null,
+                            pendingAutoPlaceOnTap = autoPlaceOnTap
+                        )
+                    }
+                    onSuccess?.invoke()
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "EDP não suportada."
+                    _uiState.update {
+                        it.copy(
+                            isSolvingPde = false,
+                            pdeError = msg,
+                            expressionError = msg
+                        )
+                    }
+                    onError?.invoke(msg)
+                }
+            )
+        }
+    }
+
+    fun reportPipelineTelemetry(meshRenderMs: Double) {
+        val state = _uiState.value
+        val activePde = state.activePdeSolution
+        val hmer = lastHmerLatencyMs
+        val pdeMs = if (activePde != null) (lastPdeSolveMs ?: activePde.solveMs) else null
+        val totalMs = listOfNotNull(hmer, pdeMs, meshRenderMs).sum()
+        val req = PipelineTelemetryRequest(
+            source = "android",
+            expressionType = if (activePde != null) "pde" else "explicit",
+            pdeType = activePde?.pdeType,
+            hmerMs = hmer,
+            pdeSolveMs = pdeMs,
+            meshRenderMs = meshRenderMs,
+            totalMs = totalMs,
+            deviceModel = android.os.Build.MODEL
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            apiService.sendPipelineTelemetry(
+                request = req,
+                baseUrl = state.baseUrlInput,
+                token = state.authToken
+            )
         }
     }
 
@@ -730,12 +887,20 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         val usedNames = MathExpressionEvaluator.extractParameters(expr)
         val parsedParams = mutableMapOf<String, Double>()
         for (param in usedNames) {
-            val raw = paramsInput[param] ?: if (param == "c") "0.0" else "1.0"
+            val raw = paramsInput[param] ?: defaultParamValueFor(expr, param).toString()
             val value = parseParameterNumber(raw) ?: return "Valor inválido para '$param'."
             parsedParams[param] = value
         }
 
-        val error = MathExpressionEvaluator.validate(expr, parsedParams)
+        val error = if (isPdeInput(expr)) {
+            if (MathExpressionEvaluator.classifySupportedPde(expr) == null) {
+                MathExpressionEvaluator.UNSUPPORTED_PDE_MESSAGE
+            } else {
+                null
+            }
+        } else {
+            MathExpressionEvaluator.validate(expr, parsedParams)
+        }
         if (error != null) {
             return error
         }
@@ -743,7 +908,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         val a = parsedParams["a"] ?: 1.0
         val b = parsedParams["b"] ?: 1.0
         val c = parsedParams["c"] ?: 0.0
-        val cleanName = name.trim().ifEmpty { "z = f(x, y) = $expr" }
+        val cleanName = name.trim().ifEmpty { if (isPdeInput(expr)) expr else "z = f(x, y) = $expr" }
 
         if (_uiState.value.serverEquations.any { it.title.equals(cleanName, ignoreCase = true) }) {
             return "Já existe uma equação na nuvem com o nome '$cleanName'. Escolha outro nome."
@@ -867,13 +1032,17 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         )
 
         stopParamAnimation()
+        pdeSolveJob?.cancel()
         editSessionBaseline = null
         lastRemoteChangeMs = 0L
         _uiState.update {
             it.copy(
                 equation = updatedEquation,
                 previousEquation = null,
+                previousPdeSolution = null,
                 isComparisonBaselineLocked = false,
+                activePdeSolution = null,
+                pdeError = null,
                 expressionInput = expr,
                 paramsInput = effectiveParams.mapValues { e -> e.value.toString() },
                 aInput = effectiveParams["a"]?.toString() ?: "",
@@ -892,7 +1061,15 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             initialExpression = expr,
             initialParams = effectiveParams
         )
-        recomputePoisAsync(expr, effectiveParams, currentState.xDomain, currentState.yDomain)
+        if (isPdeInput(expr)) {
+            solveAndApplyPde(
+                latex = expr,
+                params = effectiveParams,
+                autoPlaceOnTap = autoPlaceOnTap
+            )
+        } else {
+            recomputePoisAsync(expr, effectiveParams, currentState.xDomain, currentState.yDomain)
+        }
         return updatedEquation
     }
 
@@ -940,6 +1117,21 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
 
     fun updateEquationFromInputs() {
         val expr = _uiState.value.expressionInput.trim()
+        if (isPdeInput(expr)) {
+            val activePde = _uiState.value.activePdeSolution
+            val parsedPde = mutableMapOf<String, Double>()
+            _uiState.value.paramsInput.forEach { (k, v) ->
+                parseParameterNumber(v)?.let { parsedPde[k] = it }
+            }
+            solveAndApplyPde(
+                latex = expr,
+                params = parsedPde,
+                initialCondition = activePde?.initialCondition ?: "sine",
+                boundaryCondition = activePde?.boundaryCondition ?: "sine_top",
+                autoPlaceOnTap = false
+            )
+            return
+        }
         val parsedParams = parseUsedParams(expr, _uiState.value.paramsInput)
         if (parsedParams == null) {
             _uiState.update {
@@ -958,6 +1150,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         }
 
         localRepo.saveActiveEquation(expr, parsedParams)
+        pdeSolveJob?.cancel()
 
         val a = parsedParams["a"] ?: 1.0
         val b = parsedParams["b"] ?: 1.0
@@ -990,6 +1183,9 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                     isBaselineLocked = it.isComparisonBaselineLocked
                 ),
                 equation = localUpdated,
+                previousPdeSolution = null,
+                activePdeSolution = null,
+                pdeError = null,
                 expressionError = null,
                 isLoading = true
             )
@@ -1078,7 +1274,15 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        val error = MathExpressionEvaluator.validate(expr, parsedParams)
+        val error = if (isPdeInput(expr)) {
+            if (MathExpressionEvaluator.classifySupportedPde(expr) == null) {
+                MathExpressionEvaluator.UNSUPPORTED_PDE_MESSAGE
+            } else {
+                null
+            }
+        } else {
+            MathExpressionEvaluator.validate(expr, parsedParams)
+        }
         if (error != null) {
             _uiState.update { it.copy(expressionError = error, saveFeedbackMessage = null) }
             return
@@ -1094,7 +1298,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 equation = it.equation.copy(
-                    title = "z = f(x, y) = $expr",
+                    title = if (isPdeInput(expr)) expr else "z = f(x, y) = $expr",
                     expression = expr,
                     a = parsedParams["a"] ?: 1.0,
                     b = parsedParams["b"] ?: 1.0,
@@ -1107,7 +1311,9 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 saveFeedbackMessage = "Equação guardada no dispositivo."
             )
         }
-        recomputePoisAsync(expr, parsedParams, currentState.xDomain, currentState.yDomain)
+        if (!isPdeInput(expr)) {
+            recomputePoisAsync(expr, parsedParams, currentState.xDomain, currentState.yDomain)
+        }
     }
 
     fun saveEquationToDevice(
@@ -1119,12 +1325,20 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         val usedNames = MathExpressionEvaluator.extractParameters(expr)
         val parsedParams = mutableMapOf<String, Double>()
         for (param in usedNames) {
-            val raw = paramsInput[param] ?: if (param == "c") "0.0" else "1.0"
+            val raw = paramsInput[param] ?: defaultParamValueFor(expr, param).toString()
             val value = parseParameterNumber(raw) ?: return "Valor inválido para '$param'."
             parsedParams[param] = value
         }
 
-        val error = MathExpressionEvaluator.validate(expr, parsedParams)
+        val error = if (isPdeInput(expr)) {
+            if (MathExpressionEvaluator.classifySupportedPde(expr) == null) {
+                MathExpressionEvaluator.UNSUPPORTED_PDE_MESSAGE
+            } else {
+                null
+            }
+        } else {
+            MathExpressionEvaluator.validate(expr, parsedParams)
+        }
         if (error != null) {
             return error
         }
@@ -1139,7 +1353,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 equation = it.equation.copy(
-                    title = "z = f(x, y) = $expr",
+                    title = if (isPdeInput(expr)) expr else "z = f(x, y) = $expr",
                     expression = expr,
                     a = parsedParams["a"] ?: 1.0,
                     b = parsedParams["b"] ?: 1.0,
@@ -1157,7 +1371,15 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 saveFeedbackMessage = "Equação guardada no dispositivo."
             )
         }
-        recomputePoisAsync(expr, parsedParams, currentState.xDomain, currentState.yDomain)
+        if (isPdeInput(expr)) {
+            solveAndApplyPde(
+                latex = expr,
+                params = parsedParams,
+                autoPlaceOnTap = false
+            )
+        } else {
+            recomputePoisAsync(expr, parsedParams, currentState.xDomain, currentState.yDomain)
+        }
         return null
     }
 
@@ -1186,13 +1408,17 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         )
 
         stopParamAnimation()
+        pdeSolveJob?.cancel()
         editSessionBaseline = null
         lastRemoteChangeMs = 0L
         _uiState.update {
             it.copy(
                 equation = updatedEquation,
                 previousEquation = null,
+                previousPdeSolution = null,
                 isComparisonBaselineLocked = false,
+                activePdeSolution = null,
+                pdeError = null,
                 expressionInput = expr,
                 paramsInput = effectiveParams.mapValues { e -> e.value.toString() },
                 aInput = effectiveParams["a"]?.toString() ?: "",
@@ -1203,7 +1429,15 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 saveFeedbackMessage = null
             )
         }
-        recomputePoisAsync(expr, effectiveParams, currentState.xDomain, currentState.yDomain)
+        if (isPdeInput(expr)) {
+            solveAndApplyPde(
+                latex = expr,
+                params = effectiveParams,
+                autoPlaceOnTap = autoPlaceOnTap
+            )
+        } else {
+            recomputePoisAsync(expr, effectiveParams, currentState.xDomain, currentState.yDomain)
+        }
         return updatedEquation
     }
 
@@ -1217,7 +1451,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
 
         val currentState = _uiState.value
         val updatedEquation = currentState.equation.copy(
-            title = "z = f(x, y) = ${saved.expression}",
+            title = if (isPdeInput(saved.expression)) saved.expression else "z = f(x, y) = ${saved.expression}",
             expression = saved.expression,
             a = usedParams["a"] ?: 1.0,
             b = usedParams["b"] ?: 1.0,
@@ -1226,13 +1460,17 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         )
 
         stopParamAnimation()
+        pdeSolveJob?.cancel()
         editSessionBaseline = null
         lastRemoteChangeMs = 0L
         _uiState.update {
             it.copy(
                 equation = updatedEquation,
                 previousEquation = null,
+                previousPdeSolution = null,
                 isComparisonBaselineLocked = false,
+                activePdeSolution = null,
+                pdeError = null,
                 expressionInput = saved.expression,
                 paramsInput = usedParams.mapValues { e -> e.value.toString() },
                 aInput = usedParams["a"]?.toString() ?: "",
@@ -1243,7 +1481,15 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 saveFeedbackMessage = null
             )
         }
-        recomputePoisAsync(saved.expression, usedParams, currentState.xDomain, currentState.yDomain)
+        if (isPdeInput(saved.expression)) {
+            solveAndApplyPde(
+                latex = saved.expression,
+                params = usedParams,
+                autoPlaceOnTap = autoPlaceOnTap
+            )
+        } else {
+            recomputePoisAsync(saved.expression, usedParams, currentState.xDomain, currentState.yDomain)
+        }
         return updatedEquation
     }
 
@@ -1264,11 +1510,15 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             mapOf("a" to preset.a, "b" to preset.b, "c" to preset.c)
         )
         stopParamAnimation()
+        pdeSolveJob?.cancel()
         editSessionBaseline = null
         lastRemoteChangeMs = 0L
         _uiState.update {
             it.copy(
                 previousEquation = null,
+                previousPdeSolution = null,
+                activePdeSolution = null,
+                pdeError = null,
                 isComparisonBaselineLocked = false,
                 expressionInput = preset.expression,
                 paramsInput = presetParams.mapValues { e -> e.value.toString() },
@@ -1317,7 +1567,8 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             state.copy(
                 showVariableComparison = show,
                 isComparisonBaselineLocked = if (!show) false else state.isComparisonBaselineLocked,
-                previousEquation = if (show) (state.previousEquation ?: state.equation) else state.previousEquation
+                previousEquation = if (show) (state.previousEquation ?: state.equation) else state.previousEquation,
+                previousPdeSolution = if (show) (state.previousPdeSolution ?: state.activePdeSolution) else state.previousPdeSolution
             )
         }
     }
@@ -1330,7 +1581,8 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 state.copy(
                     isComparisonBaselineLocked = true,
                     showVariableComparison = true,
-                    previousEquation = state.equation
+                    previousEquation = state.equation,
+                    previousPdeSolution = state.activePdeSolution
                 )
             }
         }
@@ -1375,7 +1627,8 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         }
         val state = _uiState.value
         val expr = state.equation.expression
-        val usedParams = MathExpressionEvaluator.extractParameters(expr)
+        val usedParams = state.activePdeSolution?.params?.keys?.sorted()
+            ?: MathExpressionEvaluator.extractParameters(expr)
         if (usedParams.isEmpty()) return
 
         val targetParam = state.animatedParamName?.takeIf { it in usedParams } ?: usedParams.first()
@@ -1401,6 +1654,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 isAnimatingParam = true,
                 animatedParamName = targetParam,
                 previousEquation = if (cur.isComparisonBaselineLocked) (cur.previousEquation ?: cur.equation) else cur.equation,
+                previousPdeSolution = if (cur.isComparisonBaselineLocked) (cur.previousPdeSolution ?: cur.activePdeSolution) else cur.activePdeSolution,
                 equation = cur.equation.copy(
                     a = updatedParams["a"] ?: cur.equation.a,
                     b = updatedParams["b"] ?: cur.equation.b,
@@ -1417,7 +1671,10 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         paramAnimationJob?.cancel()
         paramAnimationJob = viewModelScope.launch {
             while (isActive) {
-                delay(50L)
+                val isPdeMode = _uiState.value.activePdeSolution != null
+                val frameMs = if (isPdeMode) 160L else 50L
+                val dtSec = frameMs / 1000.0
+                delay(frameMs)
                 val latest = _uiState.value
                 val s = parseParameterNumber(latest.animationStartInput) ?: startVal
                 val e = parseParameterNumber(latest.animationEndInput) ?: endVal
@@ -1427,7 +1684,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 val hi = maxOf(s, e)
                 if (hi - lo < 1e-6) continue
 
-                currentVal += direction * step * 0.05
+                currentVal += direction * step * dtSec
                 if (currentVal >= hi) {
                     currentVal = hi
                     direction = -1.0
@@ -1437,26 +1694,66 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 val nextVal = kotlin.math.round(currentVal * 100.0) / 100.0
-                _uiState.update { cur ->
-                    val updatedParams = cur.equation.getEffectiveParams().toMutableMap().apply {
-                        put(targetParam, nextVal)
-                    }
-                    val valStr = nextVal.toString()
-                    val updatedParamsInput = cur.paramsInput.toMutableMap().apply {
-                        put(targetParam, valStr)
-                    }
-                    cur.copy(
-                        equation = cur.equation.copy(
-                            a = updatedParams["a"] ?: cur.equation.a,
-                            b = updatedParams["b"] ?: cur.equation.b,
-                            c = updatedParams["c"] ?: cur.equation.c,
-                            params = updatedParams
+                val updatedParams = latest.equation.getEffectiveParams().toMutableMap().apply {
+                    put(targetParam, nextVal)
+                }
+                val valStr = nextVal.toString()
+
+                val activePde = latest.activePdeSolution
+                if (activePde != null) {
+                    val solveRes = apiService.solvePde(
+                        request = PdeSolveRequest(
+                            latex = activePde.latex,
+                            params = updatedParams,
+                            nx = 48,
+                            ny = 48,
+                            initialCondition = activePde.initialCondition,
+                            boundaryCondition = activePde.boundaryCondition,
+                            xMax = latest.xDomain,
+                            yMax = latest.yDomain
                         ),
-                        paramsInput = updatedParamsInput,
-                        aInput = if (targetParam == "a") valStr else cur.aInput,
-                        bInput = if (targetParam == "b") valStr else cur.bInput,
-                        cInput = if (targetParam == "c") valStr else cur.cInput
+                        baseUrl = latest.baseUrlInput,
+                        token = latest.authToken
                     )
+                    solveRes.onSuccess { pde ->
+                        lastPdeSolveMs = pde.solveMs
+                        _uiState.update { cur ->
+                            val updatedParamsInput = cur.paramsInput.toMutableMap().apply {
+                                put(targetParam, valStr)
+                            }
+                            cur.copy(
+                                activePdeSolution = pde,
+                                equation = cur.equation.copy(
+                                    a = pde.params["a"] ?: cur.equation.a,
+                                    b = pde.params["b"] ?: cur.equation.b,
+                                    c = pde.params["c"] ?: cur.equation.c,
+                                    params = pde.params
+                                ),
+                                paramsInput = updatedParamsInput,
+                                aInput = if (targetParam == "a") valStr else cur.aInput,
+                                bInput = if (targetParam == "b") valStr else cur.bInput,
+                                cInput = if (targetParam == "c") valStr else cur.cInput
+                            )
+                        }
+                    }
+                } else {
+                    _uiState.update { cur ->
+                        val updatedParamsInput = cur.paramsInput.toMutableMap().apply {
+                            put(targetParam, valStr)
+                        }
+                        cur.copy(
+                            equation = cur.equation.copy(
+                                a = updatedParams["a"] ?: cur.equation.a,
+                                b = updatedParams["b"] ?: cur.equation.b,
+                                c = updatedParams["c"] ?: cur.equation.c,
+                                params = updatedParams
+                            ),
+                            paramsInput = updatedParamsInput,
+                            aInput = if (targetParam == "a") valStr else cur.aInput,
+                            bInput = if (targetParam == "b") valStr else cur.bInput,
+                            cInput = if (targetParam == "c") valStr else cur.cInput
+                        )
+                    }
                 }
             }
         }
@@ -1468,6 +1765,18 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             state.copy(xDomain = clamped)
         }
         val state = _uiState.value
+        val activePde = state.activePdeSolution
+        if (activePde != null) {
+            solveAndApplyPde(
+                latex = activePde.latex,
+                params = activePde.params,
+                initialCondition = activePde.initialCondition,
+                boundaryCondition = activePde.boundaryCondition,
+                autoPlaceOnTap = false,
+                debounceMs = 120L
+            )
+            return
+        }
         recomputePoisAsync(
             state.equation.expression,
             state.equation.getEffectiveParams(),
@@ -1482,6 +1791,18 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
             state.copy(yDomain = clamped)
         }
         val state = _uiState.value
+        val activePde = state.activePdeSolution
+        if (activePde != null) {
+            solveAndApplyPde(
+                latex = activePde.latex,
+                params = activePde.params,
+                initialCondition = activePde.initialCondition,
+                boundaryCondition = activePde.boundaryCondition,
+                autoPlaceOnTap = false,
+                debounceMs = 120L
+            )
+            return
+        }
         recomputePoisAsync(
             state.equation.expression,
             state.equation.getEffectiveParams(),
@@ -1533,6 +1854,13 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         }.getOrNull()?.takeIf { it.isFinite() }
     }
 
+    private fun defaultParamValueFor(expression: String, param: String): Double {
+        if (isPdeInput(expression)) {
+            return MathExpressionEvaluator.extractPdeDefaultParams(expression)[param] ?: 1.0
+        }
+        return if (param == "c") 0.0 else 1.0
+    }
+
     private fun parseUsedParams(
         expression: String,
         paramsInput: Map<String, String>
@@ -1541,7 +1869,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         if (usedNames.isEmpty()) return emptyMap()
         val parsed = mutableMapOf<String, Double>()
         for (param in usedNames) {
-            val raw = paramsInput[param] ?: if (param == "c") "0.0" else "1.0"
+            val raw = paramsInput[param] ?: defaultParamValueFor(expression, param).toString()
             val value = parseParameterNumber(raw) ?: return null
             parsed[param] = value
         }
@@ -1555,7 +1883,7 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
         val usedNames = MathExpressionEvaluator.extractParameters(expression)
         if (usedNames.isEmpty()) return emptyMap()
         return usedNames.associateWith { key ->
-            source[key] ?: if (key == "c") 0.0 else 1.0
+            source[key] ?: defaultParamValueFor(expression, key)
         }
     }
 
@@ -1573,6 +1901,33 @@ class EquationViewModel(application: Application) : AndroidViewModel(application
 
     private fun applyLiveParameterChange() {
         val state = _uiState.value
+        val activePde = state.activePdeSolution
+        if (activePde != null) {
+            val parsedPde = mutableMapOf<String, Double>()
+            state.paramsInput.forEach { (k, v) ->
+                parseParameterNumber(v)?.let { parsedPde[k] = it }
+            }
+            solveAndApplyPde(
+                latex = activePde.latex,
+                params = parsedPde,
+                initialCondition = activePde.initialCondition,
+                boundaryCondition = activePde.boundaryCondition,
+                autoPlaceOnTap = false,
+                debounceMs = 200L,
+                onSuccess = {
+                    val latest = _uiState.value
+                    latest.activeCloudEquationId?.let { cloudId ->
+                        syncActiveCloudEquation(
+                            equationId = cloudId,
+                            expression = activePde.latex,
+                            params = latest.activePdeSolution?.params ?: parsedPde,
+                            debounceMs = 350L
+                        )
+                    }
+                }
+            )
+            return
+        }
         val expr = state.expressionInput.trim()
         val parsedParams = parseUsedParams(expr, state.paramsInput) ?: return
         if (MathExpressionEvaluator.validate(expr, parsedParams) != null) return

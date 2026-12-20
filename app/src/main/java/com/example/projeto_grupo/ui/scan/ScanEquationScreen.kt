@@ -79,6 +79,7 @@ fun ScanEquationScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
+    val uiState by viewModel.uiState.collectAsState()
 
     var selectedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var cropLeft by remember { mutableFloatStateOf(0.05f) }
@@ -155,10 +156,15 @@ fun ScanEquationScreen(
         MathExpressionEvaluator.extractParameters(expressionFieldValue.text)
     }
 
-    LaunchedEffect(detectedParams) {
+    LaunchedEffect(detectedParams, expressionFieldValue.text) {
+        val pdeDefaults = if (MathExpressionEvaluator.isPdeExpression(expressionFieldValue.text)) {
+            MathExpressionEvaluator.extractPdeDefaultParams(expressionFieldValue.text)
+        } else {
+            emptyMap()
+        }
         val updated = mutableMapOf<String, TextFieldValue>()
         detectedParams.forEach { param ->
-            val defaultStr = if (param == "c") "0.0" else "1.0"
+            val defaultStr = pdeDefaults[param]?.toString() ?: if (param == "c") "0.0" else "1.0"
             updated[param] = paramFieldValues[param]
                 ?: TextFieldValue(defaultStr, TextRange(defaultStr.length))
         }
@@ -335,7 +341,8 @@ fun ScanEquationScreen(
                                 res.fold(
                                     onSuccess = { recognized ->
                                         ocrResult = recognized
-                                        val expr = recognized.conversion.expression
+                                        val isPde = viewModel.isPdeInput(recognized.rawLatex)
+                                        val expr = if (isPde) recognized.rawLatex else recognized.conversion.expression
                                         expressionFieldValue = TextFieldValue(expr, TextRange(expr.length))
                                     },
                                     onFailure = { e ->
@@ -433,11 +440,47 @@ fun ScanEquationScreen(
                             }
                         }
 
+                        val isCurrentPde = expressionFieldValue.text.isNotBlank() &&
+                            viewModel.isPdeInput(expressionFieldValue.text)
+                        val supportedPdeLabel = if (isCurrentPde) {
+                            MathExpressionEvaluator.classifySupportedPde(expressionFieldValue.text)
+                        } else {
+                            null
+                        }
+                        val isUnsupportedPde = isCurrentPde && supportedPdeLabel == null
+
                         if (expressionFieldValue.text.isNotBlank()) {
+                            if (isCurrentPde && supportedPdeLabel != null) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = "EDP detetada ($supportedPdeLabel) — será resolvida numericamente no servidor.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            } else if (isCurrentPde) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer
+                                ) {
+                                    Text(
+                                        text = MathExpressionEvaluator.UNSUPPORTED_PDE_MESSAGE,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
                             Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                                 MathFormulaView(
                                     expression = expressionFieldValue.text,
-                                    prefix = "z = f(x, y) = ",
+                                    prefix = if (isCurrentPde) "EDP: " else "z = f(x, y) = ",
                                     fontSize = 16.sp,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -451,7 +494,9 @@ fun ScanEquationScreen(
                                 validationError = null
                             },
                             onActivateCalculator = { activeCalcField = SCAN_EXPR_FIELD_KEY },
-                            label = { Text("Expressão z = f(x, y)") },
+                            label = {
+                                Text(if (isCurrentPde) "Expressão EDP (LaTeX)" else "Expressão z = f(x, y)")
+                            },
                             trailingIcon = {
                                 IconButton(onClick = { activeCalcField = SCAN_EXPR_FIELD_KEY }) {
                                     Icon(
@@ -460,7 +505,7 @@ fun ScanEquationScreen(
                                     )
                                 }
                             },
-                            isError = validationError != null,
+                            isError = validationError != null || (isCurrentPde && supportedPdeLabel == null),
                             supportingText = validationError?.let { err -> { Text(err) } },
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -539,6 +584,21 @@ fun ScanEquationScreen(
                             )
                         }
 
+                        validationError?.let { err ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.errorContainer
+                            ) {
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -557,11 +617,19 @@ fun ScanEquationScreen(
                             }
 
                             Button(
+                                enabled = !uiState.isSolvingPde && expressionFieldValue.text.isNotBlank() && !isUnsupportedPde,
                                 onClick = {
+                                    validationError = null
                                     val expr = expressionFieldValue.text.trim()
                                     val parsed = mutableMapOf<String, Double>()
+                                    val pdeDefaults = if (viewModel.isPdeInput(expr)) {
+                                        MathExpressionEvaluator.extractPdeDefaultParams(expr)
+                                    } else {
+                                        emptyMap()
+                                    }
                                     for (param in detectedParams) {
-                                        val raw = paramFieldValues[param]?.text ?: if (param == "c") "0.0" else "1.0"
+                                        val raw = paramFieldValues[param]?.text
+                                            ?: (pdeDefaults[param]?.toString() ?: if (param == "c") "0.0" else "1.0")
                                         val value = raw.trim().toDoubleOrNull()
                                             ?: runCatching {
                                                 MathExpressionEvaluator.evaluate(raw, 0.0, 0.0, emptyMap())
@@ -573,24 +641,52 @@ fun ScanEquationScreen(
                                         parsed[param] = value
                                     }
 
-                                    val err = MathExpressionEvaluator.validate(expr, parsed)
-                                    if (err != null) {
-                                        validationError = err
+                                    if (viewModel.isPdeInput(expr)) {
+                                        if (MathExpressionEvaluator.classifySupportedPde(expr) == null) {
+                                            validationError = MathExpressionEvaluator.UNSUPPORTED_PDE_MESSAGE
+                                            return@Button
+                                        }
+                                        viewModel.solveAndApplyPde(
+                                            latex = expr,
+                                            params = parsed,
+                                            autoPlaceOnTap = true,
+                                            onSuccess = {
+                                                activeCalcField = null
+                                                onPlotInAR()
+                                            },
+                                            onError = { errMsg ->
+                                                validationError = errMsg
+                                            }
+                                        )
                                     } else {
-                                        activeCalcField = null
-                                        viewModel.applyCustomEquation(expr, parsed, autoPlaceOnTap = true)
-                                        onPlotInAR()
+                                        val err = MathExpressionEvaluator.validate(expr, parsed)
+                                        if (err != null) {
+                                            validationError = err
+                                        } else {
+                                            activeCalcField = null
+                                            viewModel.applyCustomEquation(expr, parsed, autoPlaceOnTap = true)
+                                            onPlotInAR()
+                                        }
                                     }
                                 },
                                 modifier = Modifier.weight(1.4f)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Plotar em RA")
+                                if (uiState.isSolvingPde) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("A resolver...")
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Plotar em RA")
+                                }
                             }
                         }
                     }

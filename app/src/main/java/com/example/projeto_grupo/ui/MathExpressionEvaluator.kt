@@ -38,7 +38,85 @@ object MathExpressionEvaluator {
         }
     }
 
+    fun isPdeExpression(expression: String): Boolean {
+        val compact = expression.trim()
+            .replace("\\left", "")
+            .replace("\\right", "")
+            .replace("\\,", "")
+            .replace("\\;", "")
+            .replace("\\:", "")
+            .replace("\\!", "")
+            .replace(Regex("\\s+"), "")
+        if (!compact.contains("=")) return false
+        if (compact.contains("\\partial") || compact.contains("\\nabla") || compact.contains("∂")) {
+            return true
+        }
+        if (compact.contains("\\Delta") && Regex("""\\Delta[uUφϕ]""").containsMatchIn(compact)) {
+            return true
+        }
+        return Regex("""\b[uU]_\{?(?:t|tt|x|xx|y|yy)\}?""").containsMatchIn(compact)
+    }
+
+    const val UNSUPPORTED_PDE_MESSAGE =
+        "EDP não suportada. Classes suportadas: Calor 1D (∂u/∂t = α ∂²u/∂x²), " +
+        "Onda 1D (∂²u/∂t² = c² ∂²u/∂x²), Laplace 2D (∂²u/∂x² + ∂²u/∂y² = 0), " +
+        "Poisson 2D (∂²u/∂x² + ∂²u/∂y² = f(x, y)) ou Advecção 1D (∂u/∂t + c ∂u/∂x = 0)."
+
+    private fun normalizePdeText(expression: String): String =
+        expression.trim()
+            .replace("\\left", "")
+            .replace("\\right", "")
+            .replace("\\,", "")
+            .replace("\\;", "")
+            .replace("\\:", "")
+            .replace("\\!", "")
+            .replace("∂", "\\partial")
+            .replace("∇", "\\nabla")
+            .replace("Δ", "\\Delta")
+            .replace("{", "")
+            .replace("}", "")
+            .replace(Regex("\\s+"), "")
+
+    fun classifySupportedPde(expression: String): String? {
+        val norm = normalizePdeText(expression)
+        if (!norm.contains("=")) return null
+        // Reject 3rd-order or higher derivatives explicitly
+        if (Regex("""\\partial\^[3-9]|\\partial[xyt]\^[3-9]""").containsMatchIn(norm)) {
+            return null
+        }
+        val hasTT = norm.contains("partial^2") && norm.contains("partialt^2") ||
+            Regex("""[uU]_tt\b|\\partial_tt""").containsMatchIn(norm)
+        val hasXX = norm.contains("partial^2") && norm.contains("partialx^2") ||
+            Regex("""[uU]_xx\b|\\partial_xx""").containsMatchIn(norm)
+        val hasYY = norm.contains("partial^2") && norm.contains("partialy^2") ||
+            Regex("""[uU]_yy\b|\\partial_yy""").containsMatchIn(norm)
+        val hasT = norm.contains("partialt") || Regex("""[uU]_t\b|\\partial_t""").containsMatchIn(norm)
+        val hasX = norm.contains("partialx") || Regex("""[uU]_x\b|\\partial_x""").containsMatchIn(norm)
+        val hasLap = norm.contains("\\nabla^2") || Regex("""\\Delta[uU]?""").containsMatchIn(norm) || (hasXX && hasYY)
+        val rhs = norm.substringAfter("=")
+        return when {
+            hasTT && hasXX -> "Onda 1D"
+            hasT && hasXX -> "Calor 1D"
+            hasT && hasX -> "Advecção 1D"
+            hasLap -> if (rhs == "0") "Laplace 2D" else "Poisson 2D"
+            else -> null
+        }
+    }
+
+    fun extractPdeDefaultParams(expression: String): Map<String, Double> {
+        return when (classifySupportedPde(expression)) {
+            "Onda 1D" -> mapOf("c" to 1.0)
+            "Calor 1D" -> mapOf("alpha" to 0.1)
+            "Advecção 1D" -> mapOf("c" to 0.5)
+            "Laplace 2D", "Poisson 2D" -> mapOf("a" to 1.0)
+            else -> emptyMap()
+        }
+    }
+
     fun extractParameters(expression: String): List<String> {
+        if (isPdeExpression(expression)) {
+            return extractPdeDefaultParams(expression).keys.sorted()
+        }
         val normalized = preprocessForEvaluator(expression)
         val tokens = runCatching { tokenize(normalized) }.getOrNull() ?: return emptyList()
         val params = mutableSetOf<String>()
@@ -688,29 +766,18 @@ object MathExpressionEvaluator {
         }
 
         private fun parseTerm(): ExprNode {
-            var left = parsePower()
+            var left = parseUnary()
             while (pos < tokens.size) {
                 val tok = tokens[pos]
                 if (tok is Token.Operator && (tok.op == '*' || tok.op == '/')) {
                     pos++
-                    val right = parsePower()
+                    val right = parseUnary()
                     left = ExprNode.BinaryOp(tok.op, left, right)
                 } else {
                     break
                 }
             }
             return left
-        }
-
-        private fun parsePower(): ExprNode {
-            val base = parseUnary()
-            val tok = tokens.getOrNull(pos)
-            if (tok is Token.Operator && tok.op == '^') {
-                pos++
-                val exponent = parsePower()
-                return ExprNode.BinaryOp('^', base, exponent)
-            }
-            return base
         }
 
         private fun parseUnary(): ExprNode {
@@ -720,7 +787,18 @@ object MathExpressionEvaluator {
                 val operand = parseUnary()
                 return if (tok.op == '-') ExprNode.UnaryMinus(operand) else operand
             }
-            return parsePostfix()
+            return parsePower()
+        }
+
+        private fun parsePower(): ExprNode {
+            val base = parsePostfix()
+            val tok = tokens.getOrNull(pos)
+            if (tok is Token.Operator && tok.op == '^') {
+                pos++
+                val exponent = parseUnary()
+                return ExprNode.BinaryOp('^', base, exponent)
+            }
+            return base
         }
 
         private fun parsePostfix(): ExprNode {

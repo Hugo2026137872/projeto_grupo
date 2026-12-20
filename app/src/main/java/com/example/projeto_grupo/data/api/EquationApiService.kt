@@ -7,6 +7,9 @@ import com.example.projeto_grupo.data.model.CreateEquationRequest
 import com.example.projeto_grupo.data.model.CreateShareTokenRequest
 import com.example.projeto_grupo.data.model.EquationModel
 import com.example.projeto_grupo.data.model.LoginRequest
+import com.example.projeto_grupo.data.model.PdeSolveRequest
+import com.example.projeto_grupo.data.model.PdeSolveResponse
+import com.example.projeto_grupo.data.model.PipelineTelemetryRequest
 import com.example.projeto_grupo.data.model.PointOfInterest
 import com.example.projeto_grupo.data.model.PointType
 import com.example.projeto_grupo.data.model.RegisterRequest
@@ -26,6 +29,7 @@ import io.ktor.client.request.forms.submitFormWithBinaryData
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -88,6 +92,7 @@ class EquationApiService(
             val response = client.get("$baseUrl/health")
             response.status.isSuccess()
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             false
         }
     }
@@ -129,6 +134,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor de OCR."))
         }
     }
@@ -149,6 +155,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
         }
     }
@@ -169,6 +176,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
         }
     }
@@ -191,6 +199,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
         }
     }
@@ -210,6 +219,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
         }
     }
@@ -230,6 +240,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
         }
     }
@@ -249,6 +260,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
         }
     }
@@ -278,6 +290,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
         }
     }
@@ -302,6 +315,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
         }
     }
@@ -322,6 +336,7 @@ class EquationApiService(
                 fallbackMockEquation()
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             fallbackMockEquation()
         }
     }
@@ -344,6 +359,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
         }
     }
@@ -367,6 +383,7 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
         }
     }
@@ -390,6 +407,7 @@ class EquationApiService(
                 calculateLocalFallbackModel(request)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             calculateLocalFallbackModel(request)
         }
     }
@@ -410,7 +428,45 @@ class EquationApiService(
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
+        }
+    }
+
+    suspend fun solvePde(
+        request: PdeSolveRequest,
+        baseUrl: String = defaultBaseUrl,
+        token: String? = null
+    ): Result<PdeSolveResponse> {
+        return try {
+            val response = client.post("$baseUrl/pde/solve") {
+                contentType(ContentType.Application.Json)
+                token?.let { header(HttpHeaders.Authorization, "Bearer $it") }
+                setBody(request)
+            }
+            if (response.status.isSuccess()) {
+                Result.success(response.body())
+            } else {
+                val errorMsg = extractErrorMessage(response.bodyAsText(), "EDP não suportada ou inválida.")
+                Result.failure(Exception(errorMsg))
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(Exception(e.localizedMessage ?: "Erro de ligação ao servidor."))
+        }
+    }
+
+    suspend fun sendPipelineTelemetry(
+        request: PipelineTelemetryRequest,
+        baseUrl: String = defaultBaseUrl,
+        token: String? = null
+    ) {
+        runCatching {
+            client.post("$baseUrl/telemetry/pipeline") {
+                contentType(ContentType.Application.Json)
+                token?.let { header(HttpHeaders.Authorization, "Bearer $it") }
+                setBody(request)
+            }
         }
     }
 

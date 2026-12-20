@@ -34,17 +34,7 @@ fun MathFormulaView(
     color: Color = LocalContentColor.current
 ) {
     val ast = remember(expression) {
-        val displayExpr = if (
-            expression.contains("\\frac") ||
-            expression.contains("\\sqrt") ||
-            expression.contains("\\lfloor") ||
-            expression.contains("\\lceil") ||
-            expression.contains("|")
-        ) {
-            LatexToExpressionConverter.convert(expression).expression
-        } else {
-            expression
-        }
+        val displayExpr = preprocessForMathDisplay(expression)
         runCatching { MathAstParser.parse(displayExpr) }.getOrNull()
     }
 
@@ -121,6 +111,7 @@ private fun RenderMathNode(
                 when (node.op) {
                     "+" -> MathSymbolText(" + ", fontSize, color, italic = false)
                     "-" -> MathSymbolText(" − ", fontSize, color, italic = false)
+                    "=" -> MathSymbolText(" = ", fontSize, color, italic = false)
                     "*" -> {
                         if (node.explicitDot) {
                             MathSymbolText(" · ", fontSize, color, italic = false)
@@ -171,6 +162,18 @@ private fun RenderMathNode(
                 }
                 Box(modifier = Modifier.padding(start = 1.dp, bottom = (fontSize.value * 0.25f).dp)) {
                     RenderMathNode(node = node.exponent, fontSize = expFontSize, color = color)
+                }
+            }
+        }
+
+        is MathAstNode.Subscript -> {
+            val subFontSize = (fontSize.value * 0.72f).coerceAtLeast(8.5f).sp
+            Row(verticalAlignment = Alignment.Bottom) {
+                Box(modifier = Modifier.padding(bottom = (fontSize.value * 0.15f).dp)) {
+                    RenderMathNode(node = node.base, fontSize = fontSize, color = color)
+                }
+                Box(modifier = Modifier.padding(start = 1.dp, top = (fontSize.value * 0.25f).dp)) {
+                    RenderMathNode(node = node.subscript, fontSize = subFontSize, color = color)
                 }
             }
         }
@@ -360,6 +363,23 @@ private fun MathSymbolText(
     )
 }
 
+private fun preprocessForMathDisplay(expression: String): String {
+    var s = expression.trim()
+        .replace("∂", "\\partial ")
+        .replace("∇", "\\nabla ")
+        .replace("Δ", "\\Delta ")
+        .replace("π", "\\pi ")
+        .replace("α", "\\alpha ")
+        .replace("−", "-")
+        .replace("·", "*")
+        .replace("×", "*")
+    s = Regex("""\\lfloor\s*(.*?)\s*\\rfloor""").replace(s) { "floor(${it.groupValues[1]})" }
+    s = Regex("""\\lceil\s*(.*?)\s*\\rceil""").replace(s) { "ceil(${it.groupValues[1]})" }
+    s = Regex("""\\\|([^|]+)\\\|""").replace(s) { "abs(${it.groupValues[1]})" }
+    s = Regex("""\|([^|]+)\|""").replace(s) { "abs(${it.groupValues[1]})" }
+    return s
+}
+
 private sealed interface MathAstNode {
     data class Number(val display: String) : MathAstNode
     data class Symbol(val display: String, val isItalic: Boolean) : MathAstNode
@@ -372,6 +392,7 @@ private sealed interface MathAstNode {
     ) : MathAstNode
     data class Fraction(val numerator: MathAstNode, val denominator: MathAstNode) : MathAstNode
     data class Power(val base: MathAstNode, val exponent: MathAstNode) : MathAstNode
+    data class Subscript(val base: MathAstNode, val subscript: MathAstNode) : MathAstNode
     data class Sqrt(val radicand: MathAstNode) : MathAstNode
     data class Abs(val inner: MathAstNode) : MathAstNode
     data class FunctionCall(val name: String, val argument: MathAstNode) : MathAstNode
@@ -382,6 +403,7 @@ private sealed interface MathAstNode {
         is UnaryMinus -> operand.containsTallStructure()
         is BinaryOp -> left.containsTallStructure() || right.containsTallStructure()
         is Power -> base.containsTallStructure()
+        is Subscript -> base.containsTallStructure()
         is Abs -> inner.containsTallStructure()
         is FunctionCall -> argument.containsTallStructure()
         is ParenGroup -> inner.containsTallStructure()
@@ -400,7 +422,13 @@ private object MathAstParser {
 
     private val functions = setOf(
         "sin", "cos", "tan", "sqrt", "abs", "exp", "ln", "log",
-        "floor", "ceil", "pdx", "pdy", "grad"
+        "floor", "ceil", "pdx", "pdy", "grad", "frac"
+    )
+
+    private val ignoredLatexMacros = setOf(
+        "left", "right", "quad", "qquad", "displaystyle", "textstyle",
+        "limits", "mathrm", "text", "mathbf", "mathit", "operatorname",
+        "big", "Big", "bigg", "Bigg"
     )
 
     private val symbolMap = mapOf(
@@ -453,7 +481,7 @@ private object MathAstParser {
         val tokens = tokenize(expression)
         if (tokens.isEmpty()) return MathAstNode.Symbol("", false)
         val state = ParserState(tokens)
-        return state.parseAddSub()
+        return state.parseEquals()
     }
 
     private fun tokenize(input: String): List<Tok> {
@@ -476,6 +504,7 @@ private object MathAstParser {
                         while (i < s.length && s[i].isLetter()) i++
                         val macro = s.substring(start, i)
                         when (macro) {
+                            in ignoredLatexMacros -> Unit
                             "cdot", "times", "bullet", "circ", "odot", "otimes" -> raw += Tok.Op('*')
                             "div" -> raw += Tok.Op('/')
                             "pm", "oplus" -> raw += Tok.Op('+')
@@ -488,7 +517,7 @@ private object MathAstParser {
                 }
                 ch.isLetter() -> {
                     val start = i
-                    while (i < s.length && (s[i].isLetterOrDigit() || s[i] == '_')) i++
+                    while (i < s.length && s[i].isLetterOrDigit()) i++
                     raw += Tok.Id(s.substring(start, i))
                 }
                 ch == '(' || ch == '{' || ch == '[' -> {
@@ -497,7 +526,7 @@ private object MathAstParser {
                 ch == ')' || ch == '}' || ch == ']' -> {
                     raw += Tok.RParen; i++
                 }
-                ch in charArrayOf('+', '-', '*', '/', '^') -> {
+                ch in charArrayOf('+', '-', '*', '/', '^', '=', '_') -> {
                     raw += Tok.Op(ch); i++
                 }
                 ch == '!' -> {
@@ -530,6 +559,21 @@ private object MathAstParser {
     private class ParserState(private val tokens: List<Tok>) {
         private var pos = 0
 
+        fun parseEquals(): MathAstNode {
+            var left = parseAddSub()
+            while (pos < tokens.size) {
+                val tok = tokens[pos]
+                if (tok is Tok.Op && tok.ch == '=') {
+                    pos++
+                    val right = parseAddSub()
+                    left = MathAstNode.BinaryOp("=", left, right)
+                } else {
+                    break
+                }
+            }
+            return left
+        }
+
         fun parseAddSub(): MathAstNode {
             var left = parseMulDiv()
             while (pos < tokens.size) {
@@ -555,7 +599,7 @@ private object MathAstParser {
                     left = if (tok.ch == '/') {
                         MathAstNode.Fraction(unwrapParens(left), unwrapParens(right))
                     } else {
-                        val needsDot = right is MathAstNode.Number || right is MathAstNode.Fraction
+                        val needsDot = right is MathAstNode.Number
                         MathAstNode.BinaryOp("*", left, right, explicitDot = needsDot)
                     }
                 } else {
@@ -566,12 +610,20 @@ private object MathAstParser {
         }
 
         private fun parsePower(): MathAstNode {
-            val base = parseUnary()
-            val tok = tokens.getOrNull(pos)
-            if (tok is Tok.Op && tok.ch == '^') {
-                pos++
-                val exp = unwrapParens(parsePower())
-                return MathAstNode.Power(base, exp)
+            var base = parseUnary()
+            while (pos < tokens.size) {
+                val tok = tokens[pos]
+                if (tok is Tok.Op && tok.ch == '^') {
+                    pos++
+                    val exp = unwrapParens(parseUnary())
+                    base = MathAstNode.Power(base, exp)
+                } else if (tok is Tok.Op && tok.ch == '_') {
+                    pos++
+                    val sub = unwrapParens(parseUnary())
+                    base = MathAstNode.Subscript(base, sub)
+                } else {
+                    break
+                }
             }
             return base
         }
@@ -595,16 +647,39 @@ private object MathAstParser {
                 }
                 is Tok.LParen -> {
                     pos++
-                    val inner = parseAddSub()
+                    val inner = parseEquals()
                     if (tokens.getOrNull(pos) == Tok.RParen) pos++
                     MathAstNode.ParenGroup(inner)
                 }
                 is Tok.Id -> {
                     pos++
                     val lower = tok.name.lowercase()
+                    if (lower == "frac") {
+                        val num = if (tokens.getOrNull(pos) == Tok.LParen) {
+                            pos++
+                            val inner = parseEquals()
+                            if (tokens.getOrNull(pos) == Tok.RParen) pos++
+                            unwrapParens(inner)
+                        } else {
+                            parseUnary()
+                        }
+                        // Skip synthetic implicit multiplication inserted between {num} and {den}
+                        if (tokens.getOrNull(pos) == Tok.Op('*')) {
+                            pos++
+                        }
+                        val den = if (tokens.getOrNull(pos) == Tok.LParen) {
+                            pos++
+                            val inner = parseEquals()
+                            if (tokens.getOrNull(pos) == Tok.RParen) pos++
+                            unwrapParens(inner)
+                        } else {
+                            parseUnary()
+                        }
+                        return MathAstNode.Fraction(num, den)
+                    }
                     if (lower in functions && tokens.getOrNull(pos) == Tok.LParen) {
                         pos++
-                        val arg = parseAddSub()
+                        val arg = parseEquals()
                         if (tokens.getOrNull(pos) == Tok.RParen) pos++
                         when (lower) {
                             "sqrt" -> MathAstNode.Sqrt(unwrapParens(arg))
@@ -615,6 +690,8 @@ private object MathAstParser {
                             )
                             else -> MathAstNode.FunctionCall(lower, unwrapParens(arg))
                         }
+                    } else if (lower in functions) {
+                        MathAstNode.Symbol(tok.name, isItalic = false)
                     } else {
                         val mapped = symbolMap[tok.name] ?: symbolMap[lower]
                         if (mapped != null) {
